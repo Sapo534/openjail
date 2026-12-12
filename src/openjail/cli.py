@@ -63,6 +63,38 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--security", action="store_true", help="run a live sandbox probe")
     doctor.set_defaults(func=commands.cmd_doctor)
 
+    diff = sub.add_parser("diff", help="compare config with the applied and live state")
+    diff.add_argument("env", nargs="?")
+    diff.add_argument("--json", action="store_true")
+    diff.set_defaults(func=commands.cmd_diff)
+
+    apply = sub.add_parser("apply", help="sync the runtime with the config")
+    apply.add_argument("env", nargs="?")
+    apply.add_argument("--all", action="store_true")
+    apply.add_argument("--dry-run", action="store_true")
+    apply.set_defaults(func=commands.cmd_apply)
+
+    reset = sub.add_parser("reset", help="wipe the environment home and overlays")
+    reset.add_argument("env")
+    reset.add_argument("--yes", action="store_true")
+    reset.add_argument("--force", action="store_true")
+    reset.set_defaults(func=commands.cmd_reset)
+
+    prune = sub.add_parser("prune", help="remove orphaned runtime state")
+    prune.add_argument("--dry-run", action="store_true")
+    prune.add_argument("--yes", action="store_true")
+    prune.add_argument("--force", action="store_true")
+    prune.set_defaults(func=commands.cmd_prune)
+
+    config = sub.add_parser("config", help="open or print a config file")
+    config.add_argument("--global", dest="global_", action="store_true")
+    config.add_argument("--print", action="store_true")
+    config.set_defaults(func=commands.cmd_config)
+
+    projects = sub.add_parser("projects", help="list all OpenJail instances")
+    projects.add_argument("--json", action="store_true")
+    projects.set_defaults(func=commands.cmd_projects)
+
     return parser
 
 

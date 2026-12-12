@@ -3,13 +3,24 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shlex
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import config, doctor, project, resources, sandbox, state
+from . import config, doctor, maintenance, project, resources, sandbox, state
 from .config import EnvConfig, GlobalConfig, format_bytes
-from .errors import Busy, ConfigError, NotFound, PolicyError, UsageError
+from .errors import (
+    Busy,
+    ConfigError,
+    NotFound,
+    OpenJailError,
+    PolicyError,
+    RuntimeFailure,
+    UsageError,
+)
 
 
 @dataclass
@@ -349,6 +360,10 @@ def cmd_inspect(args) -> int:
             "memory_max": stats["memory_max"],
             "pids_max": stats["pids_max"],
             "cpu_max": stats["cpu_max"],
+            "cpu_nr_throttled": stats["cpu_nr_throttled"],
+            "cpu_throttled_usec": stats["cpu_throttled_usec"],
+            "memory_oom": stats["memory_oom"],
+            "memory_oom_kill": stats["memory_oom_kill"],
         },
     }
     if args.json:
@@ -381,6 +396,11 @@ def cmd_inspect(args) -> int:
         f"/{live['memory_max']} peak={format_bytes(live['memory_peak'] or 0)} "
         f"pids={live['pids_current']}/{live['pids_max']} cpu.max={live['cpu_max']}"
     )
+    print(
+        "pressure   "
+        f"oom={live['memory_oom'] or 0} oom_kill={live['memory_oom_kill'] or 0} "
+        f"throttled={live['cpu_nr_throttled'] or 0}"
+    )
     if mounts:
         print(f"mounts     {len(mounts)}")
         for mount in mounts:
@@ -412,3 +432,250 @@ def cmd_doctor(args) -> int:
     except NotFound:
         ctx = None
     return doctor.run(ctx, security=args.security)
+
+
+GLOBAL_TEMPLATE = """\
+# OpenJail global policy. A project config can only narrow these values.
+[defaults]
+profile = "opencode"
+
+[policy]
+network_modes        = ["off"]
+allow_writable_usr   = true
+allow_persistent_usr = true
+max_memory           = "16G"
+max_high             = "16G"
+max_tasks            = 2048
+max_cpu_quota        = "800%"
+max_tmp_size         = "2G"
+secrets_paths        = []
+"""
+
+
+def _render_diff(result: dict) -> None:
+    if result.get("error"):
+        print(f"? {result['env']}: {result['error']}")
+        return
+    if not result["created"]:
+        print(f"- {result['env']} (not created)")
+        return
+    if not result["differences"]:
+        print(f"= {result['env']} (in sync)")
+        return
+    print(f"~ {result['env']}")
+    for diff in result["differences"]:
+        old = maintenance.format_value(diff["field"], diff["applied"])
+        new = maintenance.format_value(diff["field"], diff["config"])
+        print(f"    {diff['field']:<16} {diff['layer']:<8} {old} -> {new}")
+
+
+def cmd_diff(args) -> int:
+    ctx = load_context(args.project_dir)
+    names = project.env_names(ctx.raw)
+    if args.env:
+        if args.env not in names:
+            raise NotFound(f"environment {args.env!r} is not declared")
+        names = [args.env]
+    project_id = _project_id_or_none(ctx)
+    results = []
+    for name in names:
+        try:
+            cfg = resolve(ctx, name)
+        except OpenJailError as exc:
+            results.append({"env": name, "created": False, "differences": [], "error": str(exc)})
+            continue
+        results.append(maintenance.diff_env(project_id, cfg))
+
+    if args.json:
+        print(
+            json.dumps(
+                {"project": str(ctx.root), "id": project_id, "environments": results},
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        for result in results:
+            _render_diff(result)
+
+    if any(result.get("error") for result in results):
+        return 2
+    if any(result["differences"] for result in results):
+        return 1
+    return 0
+
+
+def cmd_apply(args) -> int:
+    ctx = load_context(args.project_dir)
+    names = project.env_names(ctx.raw)
+    if args.all:
+        targets = names
+    elif args.env:
+        if args.env not in names:
+            raise NotFound(f"environment {args.env!r} is not declared")
+        targets = [args.env]
+    else:
+        raise UsageError("specify an environment or --all")
+
+    project_id = _project_id_or_none(ctx)
+    failures = 0
+    for name in targets:
+        if args.dry_run:
+            try:
+                cfg = resolve(ctx, name)
+            except OpenJailError as exc:
+                failures += 1
+                print(f"openjail: {name}: {exc}", file=sys.stderr)
+                continue
+            result = maintenance.diff_env(project_id, cfg)
+            if not result["created"]:
+                print(f"would create {name}")
+            elif result["differences"]:
+                print(f"would apply {name}:")
+                _render_diff(result)
+            else:
+                print(f"{name}: in sync")
+            continue
+        try:
+            ensure_runtime(ctx, name)
+        except OpenJailError as exc:
+            failures += 1
+            print(f"openjail: {name}: {exc}", file=sys.stderr)
+            continue
+        print(f"applied {name}")
+    return 3 if failures else 0
+
+
+def cmd_reset(args) -> int:
+    if not config.NAME_RE.match(args.env):
+        raise ConfigError(f"invalid environment name {args.env!r}")
+    ctx = load_context(args.project_dir)
+    names = project.env_names(ctx.raw)
+    if args.env not in names:
+        raise NotFound(f"environment {args.env!r} is not declared")
+    project_id = _project_id_or_none(ctx)
+    if project_id is None or not state.env_exists(project_id, args.env):
+        raise NotFound(f"environment {args.env!r} has not been created")
+
+    if not args.yes:
+        if not sandbox.is_tty():
+            raise UsageError("refusing to reset without --yes")
+        answer = input(f"reset {args.env}? [y/N] ")
+        if answer.strip().lower() not in ("y", "yes"):
+            return 1
+
+    running = resources.pids(project_id, args.env)
+    if running and not args.force:
+        raise Busy(
+            f"{len(running)} process(es) are running in {args.env}; "
+            "use --force to terminate them"
+        )
+    if running:
+        resources.stop_slice(project_id, args.env)
+
+    env_root = state.env_dir(project_id, args.env)
+    for sub in ("home", "usr-rw", "usr-work", "secrets"):
+        state.remove_tree(env_root / sub)
+    ensure_runtime(ctx, args.env)
+    print(f"reset {args.env}")
+    return 0
+
+
+def cmd_prune(args) -> int:
+    plan = maintenance.prune_plan(force=args.force)
+    for item in plan["envs"]:
+        print(f"orphan env  {item['env']}  ({item['project']})")
+    for item in plan["busy"]:
+        print(f"busy env    {item['env']}  ({item['reason']}; use --force)")
+    for item in plan["busy_slices"]:
+        print(f"busy slice  {item['unit']}  ({item['reason']}; use --force)")
+    for item in plan["unreadable"]:
+        print(f"skip        {item['root']}  (config unreadable, not touched)")
+    for item in plan["unreachable"]:
+        print(f"stale       {item['root'] or item['id']}  (use --force)")
+    for item in plan["instances"]:
+        print(f"stale       {item['root'] or item['id']}")
+    for item in plan["slices"]:
+        print(f"slice       {item['unit']}")
+
+    if args.dry_run:
+        return 0
+    if not maintenance.has_work(plan):
+        if plan["busy"] or plan["busy_slices"] or plan["unreadable"]:
+            print("nothing to prune without --force")
+        else:
+            print("nothing to prune")
+        return 0
+    if not args.yes:
+        if not sandbox.is_tty():
+            raise UsageError("pass --yes or --dry-run")
+        answer = input("remove the listed state? [y/N] ")
+        if answer.strip().lower() not in ("y", "yes"):
+            return 1
+
+    removed = 0
+    for item in plan["envs"]:
+        resources.stop_slice(item["id"], item["env"])
+        state.rm_env_dir(item["id"], item["env"])
+        removed += 1
+    for item in plan["instances"]:
+        state.remove_tree(Path(item["path"]))
+        removed += 1
+    for item in plan["slices"]:
+        resources.stop_unit(item["unit"])
+        removed += 1
+    print(f"removed {removed} item(s); config files were not touched")
+    return 0
+
+
+def cmd_config(args) -> int:
+    if args.global_:
+        path = state.config_dir() / "config.toml"
+        state.ensure_dir(path.parent)
+        if not path.exists():
+            state.atomic_write(path, GLOBAL_TEMPLATE, mode=0o644)
+    else:
+        ctx = load_context(args.project_dir)
+        path = project.config_path(ctx.root)
+
+    if args.print:
+        print(f"# {path}")
+        print(path.read_text().rstrip())
+        return 0
+
+    editor = shlex.split(os.environ.get("EDITOR") or "") or ["vi"]
+    try:
+        completed = subprocess.run([*editor, str(path)])
+    except (OSError, ValueError) as exc:
+        raise RuntimeFailure(f"cannot run editor {editor!r}: {exc}") from None
+    if completed.returncode != 0:
+        return completed.returncode
+
+    try:
+        if args.global_:
+            config.load_global(state.config_dir())
+        else:
+            global_cfg = config.load_global(state.config_dir())
+            raw = project.load_project(ctx.root)
+            for name in project.env_names(raw):
+                config.resolve_env(raw, global_cfg, name, state.config_dir(), ctx.root)
+    except OpenJailError as exc:
+        print(f"openjail: {exc}", file=sys.stderr)
+        return 2
+    print("config ok")
+    return 0
+
+
+def cmd_projects(args) -> int:
+    instances = maintenance.scan_instances()
+    if args.json:
+        print(json.dumps(instances, indent=2, sort_keys=True))
+        return 0
+    if not instances:
+        print("no instances")
+        return 0
+    print(f"{'id':<10} {'envs':<5} {'state':<7} project")
+    for info in instances:
+        label = "ok" if info["alive"] else "stale"
+        print(f"{info['id'][:8]:<10} {len(info['envs']):<5} {label:<7} {info['root'] or '-'}")
+    return 0

@@ -12,8 +12,10 @@ import os
 import pwd
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from . import seccomp, state
@@ -34,6 +36,10 @@ TERM_RE = re.compile(r"^[A-Za-z0-9._+-]{1,64}$")
 # procfs is mounted nodev, so /dev/null cannot be bound over /proc files;
 # bind an empty regular file instead.
 EMPTY_FILE = Path(__file__).with_name("empty")
+BRIDGE_FILE = Path(__file__).with_name("bridge.py")
+PROXY_PORT = 3128
+EGRESS_SOCKET = "/run/openjail/egress.sock"
+BRIDGE_INSIDE = "/run/openjail/bridge.py"
 PROC_MASKS = (
     "/proc/kcore",
     "/proc/keys",
@@ -94,6 +100,27 @@ def proc_mask_args() -> list[str]:
         if Path(path).exists():
             args.extend(["--ro-bind", str(EMPTY_FILE), path])
     return args
+
+
+def egress_socket_path(env: str) -> Path:
+    """Short, private path: unix socket paths are limited to ~108 bytes."""
+    base = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
+    return base / f"openjail-{os.getuid()}" / f"egress-{os.getpid()}-{env}.sock"
+
+
+def _ensure_socket_dir(path: Path) -> None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        path.mkdir(mode=0o700, parents=True, exist_ok=False)
+        return
+    if (
+        stat.S_ISLNK(info.st_mode)
+        or not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.getuid()
+    ):
+        raise RuntimeFailure(f"refusing to use {path}: not a private directory")
+    os.chmod(path, 0o700)
 
 
 def _check_workspace(cfg: EnvConfig, project_root: Path) -> Path:
@@ -238,6 +265,24 @@ def build_argv(
         destination = secret_destination(source)
         argv.extend(["--ro-bind", str(blob), destination])
 
+    proxy = cfg.network_mode == "proxy"
+    python: str | None = None
+    if proxy:
+        python = shutil.which("python3")
+        if python is None:
+            raise RuntimeFailure("network.mode=proxy needs python3 on the host")
+        proxy_url = f"http://127.0.0.1:{PROXY_PORT}"
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            argv.extend(["--setenv", name, proxy_url])
+        for name in ("http_proxy", "https_proxy", "all_proxy"):
+            argv.extend(["--setenv", name, proxy_url])
+        for name in ("NO_PROXY", "no_proxy"):
+            argv.extend(["--setenv", name, "localhost,127.0.0.1"])
+        argv.extend(["--ro-bind", str(BRIDGE_FILE), BRIDGE_INSIDE])
+        argv.extend(
+            ["--bind", str(egress_socket_path(cfg.name)), EGRESS_SOCKET]
+        )
+
     argv.extend(
         [
             "--chdir",
@@ -247,19 +292,76 @@ def build_argv(
             "--",
         ]
     )
-    argv.extend(command or ["/bin/sh", "-i"])
+    if not command:
+        command = ["/bin/sh", "-i"]
+    if proxy:
+        command = [
+            python or "python3",
+            BRIDGE_INSIDE,
+            "--port",
+            str(PROXY_PORT),
+            "--socket",
+            EGRESS_SOCKET,
+            "--",
+            *command,
+        ]
+    argv.extend(command)
     return argv
 
 
 def launch(project_id: str, cfg: EnvConfig, argv: list[str]) -> int:
-    if cfg.network_mode == "proxy":
-        raise RuntimeFailure(
-            "network.mode=proxy is enforced by policy but not wired to sessions "
-            "yet (M4b)"
-        )
     unit = f"openjail-{project_id[:8]}-{cfg.name}-{os.getpid()}.scope"
     bwrap_argv = list(argv)
     seccomp_fd: int | None = None
+    proxy_process: subprocess.Popen[str] | None = None
+    socket_path: Path | None = None
+    if cfg.network_mode == "proxy":
+        env_root = state.env_dir(project_id, cfg.name)
+        net_dir = state.ensure_dir(env_root / "net")
+        socket_path = egress_socket_path(cfg.name)
+        _ensure_socket_dir(socket_path.parent)
+        arguments = [
+            sys.executable,
+            "-m",
+            "openjail.egress",
+            "--socket",
+            str(socket_path),
+            "--label",
+            cfg.name,
+            "--log",
+            str(net_dir / "egress.log"),
+            "--parent-pid",
+            str(os.getpid()),
+        ]
+        for pattern in cfg.network_allow:
+            arguments.extend(["--allow", pattern])
+        for port in cfg.network_ports:
+            arguments.extend(["--port", str(port)])
+        if cfg.network_allow_private:
+            arguments.append("--allow-private")
+        proxy_process = subprocess.Popen(
+            arguments,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        deadline = time.monotonic() + 5
+        while not socket_path.exists():
+            if proxy_process.poll() is not None:
+                detail = (
+                    proxy_process.stderr.read()
+                    if proxy_process.stderr is not None
+                    else ""
+                )
+                raise RuntimeFailure(
+                    f"egress proxy failed to start: {detail.strip()}"
+                )
+            if time.monotonic() > deadline:
+                proxy_process.terminate()
+                raise RuntimeFailure(
+                    "egress proxy did not create its socket in time"
+                )
+            time.sleep(0.02)
     if cfg.security_seccomp != "off":
         seccomp_fd = seccomp.write_fd(cfg.security_seccomp)
         bwrap_argv[1:1] = ["--seccomp", str(seccomp_fd)]
@@ -302,6 +404,15 @@ def launch(project_id: str, cfg: EnvConfig, argv: list[str]) -> int:
     finally:
         if seccomp_fd is not None:
             os.close(seccomp_fd)
+        if proxy_process is not None:
+            proxy_process.terminate()
+            try:
+                proxy_process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proxy_process.kill()
+                proxy_process.wait()
+        if socket_path is not None:
+            socket_path.unlink(missing_ok=True)
     return completed.returncode
 
 

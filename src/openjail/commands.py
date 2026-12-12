@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -74,8 +75,12 @@ def ensure_runtime(ctx: Context, name: str) -> tuple[EnvConfig, str]:
         instance = state.ensure_dir(state.instance_dir(project_id))
         state.atomic_write(instance / "root", str(ctx.root) + "\n")
         env_root = state.ensure_dir(state.env_dir(project_id, name))
-        for sub in ("home", "usr-rw", "usr-work", "secrets"):
+        for sub in ("home", "usr-rw", "usr-work", "secrets", "net"):
             state.ensure_dir(env_root / sub)
+        if cfg.network_mode == "proxy" and shutil.which("python3") is None:
+            raise RuntimeFailure(
+                "network.mode=proxy needs python3 inside the jail"
+            )
         sandbox.copy_secrets(cfg, env_root)
         resources.ensure_slice(project_id, cfg)
         state.write_meta(project_id, name, _meta_payload(ctx, cfg, project_id))
@@ -350,6 +355,9 @@ def cmd_inspect(args) -> int:
         "network_allow": list(cfg.network_allow),
         "network_ports": list(cfg.network_ports),
         "network_allow_private": cfg.network_allow_private,
+        "egress_log": str(state.env_dir(project_id, cfg.name) / "net" / "egress.log")
+        if cfg.network_mode == "proxy"
+        else None,
         "seccomp": cfg.security_seccomp,
         "secrets": list(cfg.secrets),
         "resources": cfg.to_dict()["resources"],
@@ -390,6 +398,8 @@ def cmd_inspect(args) -> int:
         ports = ",".join(str(port) for port in payload["network_ports"])
         network += f" allow={allow} ports={ports}"
     print(f"network    {network}")
+    if payload.get("egress_log"):
+        print(f"egress     {payload['egress_log']}")
     print(f"seccomp    {payload['seccomp']}")
     print(f"secrets    {', '.join(payload['secrets']) or '-'}")
     res = cfg.resources

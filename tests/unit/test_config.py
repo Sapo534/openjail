@@ -1,0 +1,229 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from helpers import write_project
+
+from openjail import config
+from openjail.config import DEFAULT_GLOBAL, GIB, load_global, resolve_env
+from openjail.errors import ConfigError, NotFound, PolicyError
+from openjail.project import load_project
+
+
+def resolve(root: Path, name: str, conf: Path | None = None):
+    raw = load_project(root)
+    cfg_dir = conf or (root / "cfg")
+    global_cfg = load_global(cfg_dir)
+    return resolve_env(raw, global_cfg, name, cfg_dir, root)
+
+
+def test_size_and_cpu_parsing():
+    assert config.parse_size("6G") == 6 * GIB
+    assert config.parse_size("512M") == 512 * 1024**2
+    assert config.parse_size("1024") == 1024
+    assert config.parse_cpu("400%") == 400
+    assert config.parse_cpu(200) == 200
+    with pytest.raises(ConfigError):
+        config.parse_size("six gigs")
+    with pytest.raises(ConfigError):
+        config.parse_cpu("400")
+
+
+def test_profile_defaults_and_env_override(tmp_path):
+    root = write_project(
+        tmp_path,
+        """
+version = 1
+[defaults]
+profile = "minimal"
+[env.work]
+profile = "minimal"
+[env.work.resources]
+memory_max = "3G"
+memory_high = "2G"
+""",
+    )
+    cfg = resolve(root, "work")
+    assert cfg.profile == "minimal"
+    assert cfg.resources.memory_max == 3 * GIB
+    assert cfg.resources.memory_high == 2 * GIB
+    assert cfg.resources.cpu_quota == 200
+    assert cfg.usr == "ro"
+    assert cfg.network_mode == "off"
+
+
+def test_untrusted_profile_sets_git_read_only(tmp_path):
+    root = write_project(
+        tmp_path,
+        """
+version = 1
+[env.safe]
+profile = "untrusted"
+""",
+    )
+    cfg = resolve(root, "safe")
+    assert cfg.git == "ro"
+    assert cfg.usr == "ephemeral"
+    assert cfg.resources.memory_max == 1 * GIB
+
+
+def test_unknown_key_is_rejected(tmp_path):
+    root = write_project(
+        tmp_path,
+        """
+version = 1
+[env.work]
+profile = "minimal"
+memory = "8G"
+""",
+    )
+    with pytest.raises(ConfigError, match="unknown key"):
+        resolve(root, "work")
+
+
+def test_unknown_resource_key_is_rejected(tmp_path):
+    root = write_project(
+        tmp_path,
+        """
+version = 1
+[env.work]
+profile = "minimal"
+[env.work.resources]
+memory = "8G"
+""",
+    )
+    with pytest.raises(ConfigError, match="unknown key"):
+        resolve(root, "work")
+
+
+def test_invalid_env_name(tmp_path):
+    root = write_project(
+        tmp_path,
+        """
+version = 1
+[env.my-app]
+profile = "minimal"
+""",
+    )
+    with pytest.raises(ConfigError, match="invalid environment name"):
+        resolve(root, "my-app")
+
+
+def test_workspace_escape_is_rejected(tmp_path):
+    root = write_project(
+        tmp_path,
+        """
+version = 1
+[env.work]
+profile = "minimal"
+workspace = "../.."
+""",
+    )
+    with pytest.raises(ConfigError, match="escapes the project root"):
+        resolve(root, "work")
+
+
+def test_memory_high_must_not_exceed_max(tmp_path):
+    root = write_project(
+        tmp_path,
+        """
+version = 1
+[env.work]
+profile = "minimal"
+[env.work.resources]
+memory_max = "1G"
+memory_high = "2G"
+""",
+    )
+    with pytest.raises(ConfigError, match="must not exceed"):
+        resolve(root, "work")
+
+
+def test_policy_memory_ceiling(tmp_path):
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    (conf / "config.toml").write_text('[policy]\nmax_memory = "1G"\n')
+    root = write_project(
+        tmp_path,
+        """
+version = 1
+[env.work]
+profile = "minimal"
+""",
+    )
+    with pytest.raises(PolicyError, match="exceeds"):
+        resolve(root, "work", conf)
+
+
+def test_policy_network_ceiling(tmp_path):
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    (conf / "config.toml").write_text('[policy]\nnetwork_modes = ["off"]\n')
+    root = write_project(
+        tmp_path,
+        """
+version = 1
+[env.work]
+profile = "minimal"
+[env.work.network]
+mode = "slirp"
+""",
+    )
+    with pytest.raises(PolicyError, match="network mode"):
+        resolve(root, "work", conf)
+
+
+def test_secret_requires_policy_allowlist(tmp_path):
+    root = write_project(
+        tmp_path,
+        """
+version = 1
+[env.work]
+profile = "minimal"
+[env.work.secrets]
+allow = ["/etc/hostname"]
+""",
+    )
+    with pytest.raises(PolicyError, match="not allowed by the global policy"):
+        resolve(root, "work")
+
+
+def test_secret_allowed_by_policy(tmp_path):
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    secret = tmp_path / "token"
+    secret.write_text("x")
+    (conf / "config.toml").write_text(f'[policy]\nsecrets_paths = ["{secret}"]\n')
+    root = write_project(
+        tmp_path,
+        f"""
+version = 1
+[env.work]
+profile = "minimal"
+[env.work.secrets]
+allow = ["{secret}"]
+""",
+    )
+    cfg = resolve(root, "work", conf)
+    assert cfg.secrets == (str(secret),)
+
+
+def test_missing_env(tmp_path):
+    root = write_project(tmp_path, "version = 1\n")
+    with pytest.raises(NotFound):
+        resolve(root, "nope")
+
+
+def test_project_version_is_enforced(tmp_path):
+    root = write_project(tmp_path, "version = 2\n")
+    with pytest.raises(ConfigError, match="unsupported version"):
+        load_project(root)
+
+
+def test_defaults_without_global_config(tmp_path):
+    root = write_project(tmp_path, 'version = 1\n[env.x]\n')
+    raw = load_project(root)
+    cfg = resolve_env(raw, DEFAULT_GLOBAL, "x", tmp_path / "cfg", root)
+    assert cfg.profile == DEFAULT_GLOBAL.default_profile
+    assert Path(root / cfg.workspace).resolve() == root.resolve()

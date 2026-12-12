@@ -96,7 +96,8 @@ openjail inspect <env> [--json]
 
 Shows the resolved config, cgroup limits, live usage (`memory.current`,
 `memory.peak`, `pids.current`, `cpu.max`), sessions with PIDs, mount points of a
-live session, and disk usage.
+live session, and disk usage. It also prints a `pressure` line with the `oom`,
+`oom_kill` and `throttled` counters from the cgroup.
 
 ## destroy
 
@@ -121,6 +122,93 @@ Inside a project it also validates the config, workspaces and secret paths.
 
 `--security` runs a live sandbox and reports the actual `CapEff`,
 `NoNewPrivs`, `Seccomp`, `/run` contents and egress.
+
+## diff
+
+```bash
+openjail diff [<env>] [--json]
+```
+
+Compares three layers for every declared environment (or a single `<env>`):
+
+- the resolved config;
+- the snapshot applied last time, stored in `meta.json`;
+- the live cgroup values: `memory.max`, `memory.high`, `memory.swap.max`,
+  `pids.max`, `cpu.max`.
+
+Markers: `-` (not created), `=` (in sync) and `~` (differences, listed per field
+with the differing layer). Exit 0 = in sync, 1 = differences, 2 = invalid config.
+
+## apply
+
+```bash
+openjail apply [<env>|--all] [--dry-run]
+```
+
+Materialises an environment, or re-applies limits, secrets and `meta.json`,
+without starting a session. One of `<env>` or `--all` is required. `enter` and
+`run` already apply before every session, so `apply` is for provisioning and for
+fixing drift without a session. `--dry-run` only reports what would change.
+Exits 3 if any environment failed.
+
+## reset
+
+```bash
+openjail reset <env> [--yes] [--force]
+```
+
+Deletes `home/`, `usr-rw/`, `usr-work/` and `secrets/`, then recreates them from
+the config. The config entry and the slice stay. Without a TTY `--yes` is
+required; `--force` stops live sessions first, otherwise a running session is
+refused with exit 6.
+
+## prune
+
+```bash
+openjail prune [--dry-run] [--yes] [--force]
+```
+
+Removes runtime state for environments no longer declared in the project config
+and stops orphaned `openjail-*` slices. Config files are never edited.
+
+Safety rules:
+
+- an environment with running sessions is listed as `busy` and only removed
+  with `--force` (which stops its slice first);
+- an active slice that still contains processes is never stopped without
+  `--force`;
+- an instance whose project root is missing is only listed and removed with
+  `--force` (the root may live on an unmounted disk);
+- an instance whose config cannot be parsed is skipped entirely, even with
+  `--force`, so a typo cannot cost an agent's home.
+
+`--yes` is required without a TTY; `--dry-run` only prints the plan.
+
+## config
+
+```bash
+openjail config [--global] [--print]
+```
+
+Opens the project config (or the global policy with `--global`) in `$EDITOR` and
+validates it afterwards. An invalid config exits 2 and the file is not rewritten
+by openjail. `--print` shows the path and contents instead. `--global` creates
+the global policy template when it is missing.
+
+## projects
+
+```bash
+openjail projects [--json]
+```
+
+Lists every instance under `~/.local/share/openjail/instances` with its project
+root, the number of environments and whether the root is still alive
+(`ok`/`stale`).
+
+```
+id         envs  state   project
+01h8zk...  2     ok      /home/sapo/projects/myapp
+```
 
 ## State layout
 

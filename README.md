@@ -6,10 +6,10 @@ Isolated, disposable Linux environments for AI agents, built on `bubblewrap`,
 > Not affiliated with the dormant `waneck/openjail` project (2016), which is an
 > unrelated sandbox with the same name.
 
-**Status: M1.** Declarative project config, zero-root sandbox, aggregate cgroup
-limits, lifecycle commands and a doctor. Seccomp and egress control are planned
-for M3/M4 - read [docs/limitations.md](docs/limitations.md) before trusting it
-with hostile code.
+**Status: M2.** Declarative project config, zero-root sandbox, aggregate cgroup
+limits, lifecycle commands, drift detection and orphan cleanup. Seccomp and
+egress control are planned for M3/M4 - read [docs/limitations.md](docs/limitations.md)
+before trusting it with hostile code.
 
 ## Why
 
@@ -53,7 +53,13 @@ openjail destroy opencode          # config stays; recreate any time
 | `run <env> -- cmd` | non-interactive command |
 | `status [<env>] [--json]` | declared / created / running / drift |
 | `list` | compact list |
-| `inspect <env> [--json]` | cgroup values, sessions, mounts, disk |
+| `inspect <env> [--json]` | cgroup values, sessions, mounts, disk, pressure |
+| `diff [<env>] [--json]` | config vs applied vs live; exit 1 on drift |
+| `apply [<env>|--all] [--dry-run]` | sync the runtime without a session |
+| `reset <env> [--yes] [--force]` | wipe home and overlays, keep the config |
+| `prune [--dry-run] [--yes] [--force]` | remove orphaned runtime and slices |
+| `config [--global] [--print]` | open or print a config file |
+| `projects [--json]` | every instance on this machine |
 | `destroy <env> [--force]` | stop sessions and remove runtime (config kept) |
 | `doctor [--security]` | host prerequisites, policy, live probe |
 

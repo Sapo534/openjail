@@ -252,6 +252,11 @@ def build_argv(
 
 
 def launch(project_id: str, cfg: EnvConfig, argv: list[str]) -> int:
+    if cfg.network_mode == "proxy":
+        raise RuntimeFailure(
+            "network.mode=proxy is enforced by policy but not wired to sessions "
+            "yet (M4b)"
+        )
     unit = f"openjail-{project_id[:8]}-{cfg.name}-{os.getpid()}.scope"
     bwrap_argv = list(argv)
     seccomp_fd: int | None = None

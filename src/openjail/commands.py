@@ -155,7 +155,12 @@ def cmd_create(args) -> int:
         f"/{format_bytes(res.memory_high)} swap={format_bytes(res.swap_max)}"
         f" tasks={res.tasks_max} nofile={res.nofile} tmp={format_bytes(res.tmp_size)}"
     )
-    print(f"  network    {cfg.network_mode}")
+    network = cfg.network_mode
+    if cfg.network_mode == "proxy":
+        allow = ",".join(cfg.network_allow) or "-"
+        ports = ",".join(str(port) for port in cfg.network_ports)
+        network += f" allow={allow} ports={ports}"
+    print(f"  network    {network}")
     print(f"  seccomp    {cfg.security_seccomp}")
     print(f"next: openjail enter {cfg.name}")
     return 0
@@ -342,6 +347,9 @@ def cmd_inspect(args) -> int:
         "git": cfg.git,
         "usr": cfg.usr,
         "network": cfg.network_mode,
+        "network_allow": list(cfg.network_allow),
+        "network_ports": list(cfg.network_ports),
+        "network_allow_private": cfg.network_allow_private,
         "seccomp": cfg.security_seccomp,
         "secrets": list(cfg.secrets),
         "resources": cfg.to_dict()["resources"],
@@ -376,7 +384,12 @@ def cmd_inspect(args) -> int:
     print(f"project    {payload['project']}")
     print(f"workspace  {payload['workspace']} ({payload['workspace_mode']}, git={payload['git']})")
     print(f"usr        {payload['usr']}")
-    print(f"network    {payload['network']}")
+    network = payload["network"]
+    if network == "proxy":
+        allow = ",".join(payload["network_allow"]) or "-"
+        ports = ",".join(str(port) for port in payload["network_ports"])
+        network += f" allow={allow} ports={ports}"
+    print(f"network    {network}")
     print(f"seccomp    {payload['seccomp']}")
     print(f"secrets    {', '.join(payload['secrets']) or '-'}")
     res = cfg.resources
@@ -444,6 +457,7 @@ profile = "opencode"
 
 [policy]
 network_modes        = ["off"]
+egress_allow         = []
 allow_seccomp_off    = false
 allow_writable_usr   = true
 allow_persistent_usr = true

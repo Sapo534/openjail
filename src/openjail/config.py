@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import egress
 from .errors import ConfigError, NotFound, PolicyError
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_]{0,31}$")
@@ -50,6 +51,7 @@ GLOBAL_KEYS = {"version", "defaults", "policy"}
 POLICY_KEYS = {
     "network_modes",
     "allow_seccomp_off",
+    "egress_allow",
     "allow_writable_usr",
     "allow_persistent_usr",
     "max_memory",
@@ -75,7 +77,12 @@ DEFAULTS: dict[str, Any] = {
         "tmp_size": "128M",
     },
     "storage": {"soft_max": "10G"},
-    "network": {"mode": "off"},
+    "network": {
+        "mode": "off",
+        "allow": [],
+        "ports": [443, 80],
+        "allow_private": False,
+    },
     "secrets": {"allow": []},
     "security": {"seccomp": "default"},
     "vars": {},
@@ -104,6 +111,9 @@ class EnvConfig:
     resources: Resources
     storage_soft_max: int
     network_mode: str
+    network_allow: tuple[str, ...]
+    network_ports: tuple[int, ...]
+    network_allow_private: bool
     security_seccomp: str
     secrets: tuple[str, ...]
     vars: dict[str, str] = field(default_factory=dict)
@@ -127,6 +137,9 @@ class EnvConfig:
             },
             "storage_soft_max": self.storage_soft_max,
             "network_mode": self.network_mode,
+            "network_allow": list(self.network_allow),
+            "network_ports": list(self.network_ports),
+            "network_allow_private": self.network_allow_private,
             "security_seccomp": self.security_seccomp,
             "secrets": list(self.secrets),
             "vars": dict(self.vars),
@@ -145,6 +158,7 @@ class Policy:
     max_tmp_size: int
     secrets_paths: tuple[str, ...]
     allow_seccomp_off: bool
+    egress_allow: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -164,6 +178,7 @@ DEFAULT_POLICY = Policy(
     max_tmp_size=2 * GIB,
     secrets_paths=(),
     allow_seccomp_off=False,
+    egress_allow=(),
 )
 DEFAULT_GLOBAL = GlobalConfig(default_profile="opencode", policy=DEFAULT_POLICY)
 
@@ -280,9 +295,25 @@ def load_global(config_dir: Path) -> GlobalConfig:
         allow_seccomp_off=bool(
             policy_raw.get("allow_seccomp_off", base.allow_seccomp_off)
         ),
+        egress_allow=_parse_egress_allow(
+            policy_raw.get("egress_allow", base.egress_allow), path
+        ),
     )
     return GlobalConfig(default_profile=profile, policy=policy)
 
+
+
+def _parse_egress_allow(raw: object, path: Path) -> tuple[str, ...]:
+    if not isinstance(raw, (list, tuple)) or not all(isinstance(p, str) for p in raw):
+        raise ConfigError(f"{path}: policy.egress_allow must be a list of strings")
+    normalized: list[str] = []
+    for pattern in raw:
+        try:
+            rule = egress.parse_rule(pattern)
+        except egress.EgressError as exc:
+            raise ConfigError(f"{path}: policy.egress_allow: {exc}") from None
+        normalized.append(f"*.{rule.host}" if rule.wildcard else rule.host)
+    return tuple(normalized)
 
 def load_profile(name: str, config_dir: Path) -> dict[str, Any]:
     if not PROFILE_RE.match(name):
@@ -378,10 +409,33 @@ def resolve_env(
     network_raw = merged["network"]
     if not isinstance(network_raw, dict):
         raise ConfigError(f"[env.{name}.network] must be a table")
-    _check_keys(network_raw, {"mode"}, f"[env.{name}.network]")
+    _check_keys(
+        network_raw, {"mode", "allow", "ports", "allow_private"}, f"[env.{name}.network]"
+    )
     network_mode = network_raw.get("mode", "off")
-    if network_mode not in ("off", "slirp"):
-        raise ConfigError(f"[env.{name}]: invalid network mode {network_mode!r}")
+    if network_mode not in ("off", "proxy"):
+        raise ConfigError(
+            f"[env.{name}]: invalid network mode {network_mode!r} (off | proxy)"
+        )
+    allow_raw = network_raw.get("allow", [])
+    if not isinstance(allow_raw, list) or not all(isinstance(p, str) for p in allow_raw):
+        raise ConfigError(f"[env.{name}.network].allow must be a list of strings")
+    network_allow: list[str] = []
+    for pattern in allow_raw:
+        try:
+            rule = egress.parse_rule(pattern)
+        except egress.EgressError as exc:
+            raise ConfigError(f"[env.{name}.network].allow: {exc}") from None
+        network_allow.append(f"*.{rule.host}" if rule.wildcard else rule.host)
+    ports_raw = network_raw.get("ports", [443, 80])
+    if not isinstance(ports_raw, list) or not all(
+        isinstance(port, int) and not isinstance(port, bool) for port in ports_raw
+    ):
+        raise ConfigError(f"[env.{name}.network].ports must be a list of integers")
+    for port in ports_raw:
+        if not 0 < port < 65536:
+            raise ConfigError(f"[env.{name}.network].ports: invalid port {port}")
+    allow_private = bool(network_raw.get("allow_private", False))
 
     security_raw = merged["security"]
     if not isinstance(security_raw, dict):
@@ -437,6 +491,7 @@ def resolve_env(
         resources=resources,
         usr=usr,
         network_mode=network_mode,
+        network_allow=tuple(network_allow),
         secrets=allow,
         seccomp=security_seccomp,
     )
@@ -451,6 +506,9 @@ def resolve_env(
         resources=resources,
         storage_soft_max=soft_max,
         network_mode=network_mode,
+        network_allow=tuple(network_allow),
+        network_ports=tuple(ports_raw),
+        network_allow_private=allow_private,
         security_seccomp=security_seccomp,
         secrets=tuple(allow),
         vars=env_vars,
@@ -464,6 +522,7 @@ def _enforce_policy(
     resources: Resources,
     usr: str,
     network_mode: str,
+    network_allow: tuple[str, ...],
     secrets: list[str],
     seccomp: str,
 ) -> None:
@@ -482,6 +541,15 @@ def _enforce_policy(
             f"{where}: network mode {network_mode!r} is not allowed by the global policy "
             f"(allowed: {', '.join(policy.network_modes)})"
         )
+    if network_mode == "proxy":
+        uncovered = egress.find_uncovered(
+            list(policy.egress_allow), list(network_allow)
+        )
+        if uncovered is not None:
+            raise PolicyError(
+                f"{where}: host {uncovered!r} is not covered by "
+                "policy.egress_allow in the global config"
+            )
     if resources.memory_max > policy.max_memory:
         raise PolicyError(
             f"{where}: memory_max {format_bytes(resources.memory_max)} exceeds the "

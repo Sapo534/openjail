@@ -44,6 +44,9 @@ mode = "off"                 # off | slirp (slirp is not implemented in M1)
 [env.opencode.secrets]
 allow = []                   # absolute paths, constrained by the global policy
 
+[env.opencode.security]
+seccomp = "default"         # off | default | strict
+
 [env.opencode.vars]
 LANG = "C.UTF-8"
 ```
@@ -75,6 +78,7 @@ profile = "opencode"
 network_modes        = ["off"]
 allow_writable_usr   = true
 allow_persistent_usr = true
+allow_seccomp_off    = false
 max_memory           = "16G"
 max_high             = "16G"
 max_tasks            = 2048
@@ -87,6 +91,20 @@ Defaults when the file is absent are exactly the values above, except
 `secrets_paths = []` which denies all secrets.
 
 A violation exits with code 4 and names the field and the ceiling.
+
+## Security level
+
+`[security].seccomp` selects the syscall denylist:
+
+| Level | Meaning |
+| --- | --- |
+| `default` | block ~40 dangerous syscalls (`ptrace`, `bpf`, `keyctl`, `io_uring_*`, mount API, `setns`/`unshare`, ...) |
+| `strict` | `default` plus `kcmp`, `pidfd_getfd`, `memfd_secret` (the `untrusted` profile uses this) |
+| `off` | no filter; requires `allow_seccomp_off = true` in the global policy |
+
+The denylist currently covers x86_64. On other architectures `create` fails
+with a clear message instead of silently running unfiltered; set
+`allow_seccomp_off = true` if you accept the weaker sandbox.
 
 ## Secrets
 

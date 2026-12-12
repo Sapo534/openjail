@@ -11,7 +11,8 @@ Verified on the development host and covered by `tests/integration`:
 - no host home, no `~/.ssh`, no `~/.aws`, no user D-Bus, no Docker socket,
   no SSH agent, no Wayland/X11 (empty `/run`, cleared environment)
 - no network namespace route out; DNS does not resolve
-- `CapEff=0`, `NoNewPrivs=1`; `mount`, `chown` and `/proc/sys` writes are denied
+- `CapEff=0`, `NoNewPrivs=1`, `Seccomp=2`; `mount`, `chown` and `/proc/sys`
+  writes are denied
 - host PIDs are not addressable: `kill -0 <host pid>` returns `ESRCH`
 - nested user namespaces are refused (`--disable-userns`)
 - `/usr` is read-only unless an overlay is requested; the host `/usr` is untouched
@@ -23,9 +24,17 @@ Verified on the development host and covered by `tests/integration`:
 
 ### The kernel is shared
 
-OpenJail uses namespaces, not a VM. A kernel vulnerability is an escape. There is
-no seccomp filter yet (`Seccomp=0`); M3 will add one, which removes a large part
-of the syscall surface but still does not make the kernel trustworthy.
+OpenJail uses namespaces, not a VM. A kernel vulnerability is an escape. Since
+M3 a classic-BPF filter (`Seccomp=2`) blocks the syscalls behind the common
+escape and data-leak classes: `ptrace`, `bpf`, `perf_event_open`, `keyctl`,
+`io_uring_*`, `userfaultfd`, `process_vm_*`, the mount API, `setns`/`unshare`,
+`open_by_handle_at`, `kexec_*`, module loading, `quotactl`, clock changes and
+`reboot`. Kernel-internal `/proc` files (`kcore`, `keys`, `kallsyms`,
+`sysrq-trigger`, `timer_list`) are masked with an empty file.
+
+The denylist is not a proof of safety: a syscall outside the list that the
+kernel mishandles is still reachable, and the filter does not isolate the
+kernel itself. An allowlist is future work.
 
 For genuinely hostile code use a VM (Firecracker, QEMU, gVisor). OpenJail is a
 convenience layer for agents, not a replacement for that boundary.
@@ -79,8 +88,7 @@ covert exfiltration when network access is enabled.
 
 ## Roadmap
 
-- **M3**: seccomp allowlist (`bpf`, `perf_event_open`, `keyctl`, `io_uring`,
-  `userfaultfd`, `ptrace`, `unshare`/`setns`), `/proc` masking, Landlock as a
-  second layer.
+- **M3 (done)**: seccomp denylist, `/proc` masking, `RLIMIT_CORE=0`.
+- **Later**: seccomp allowlist and Landlock as a second layer.
 - **M4**: network namespace plus a userspace egress proxy with a host allowlist.
 - **Later**: hard disk quota through a root helper or loop mount, time namespace.

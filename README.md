@@ -6,10 +6,10 @@ Isolated, disposable Linux environments for AI agents, built on `bubblewrap`,
 > Not affiliated with the dormant `waneck/openjail` project (2016), which is an
 > unrelated sandbox with the same name.
 
-**Status: M2.** Declarative project config, zero-root sandbox, aggregate cgroup
-limits, lifecycle commands, drift detection and orphan cleanup. Seccomp and
-egress control are planned for M3/M4 - read [docs/limitations.md](docs/limitations.md)
-before trusting it with hostile code.
+**Status: M3.** Declarative project config, zero-root sandbox, aggregate cgroup
+limits, lifecycle commands, drift detection, a seccomp denylist and `/proc`
+masking. Egress control is planned for M4 - read
+[docs/limitations.md](docs/limitations.md) before trusting it with hostile code.
 
 ## Why
 
@@ -85,6 +85,8 @@ Inside a session:
 - `/run` empty tmpfs, `/tmp` sized tmpfs, minimal `/dev`, fresh `/proc`
 - no `/sys`, no host home, no Docker socket, no D-Bus, no SSH agent
 - network namespace with no route out
+- seccomp denylist (`ptrace`, `bpf`, `keyctl`, `io_uring`, mount API, ...)
+  and kernel-internal `/proc` files masked
 - cgroup limits on the slice, shared by all sessions of the environment
 
 ## Development

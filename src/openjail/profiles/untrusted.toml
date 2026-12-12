@@ -22,5 +22,8 @@ soft_max = "5G"
 [network]
 mode = "off"
 
+[security]
+seccomp = "strict"
+
 [secrets]
 allow = []

@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import state
+from . import seccomp, state
 from .config import EnvConfig
 from .errors import ConfigError, RuntimeFailure
 
@@ -31,6 +31,17 @@ ETC_FILES = (
 )
 ETC_DIRS = ("/etc/ssl/certs", "/etc/ca-certificates")
 TERM_RE = re.compile(r"^[A-Za-z0-9._+-]{1,64}$")
+# procfs is mounted nodev, so /dev/null cannot be bound over /proc files;
+# bind an empty regular file instead.
+EMPTY_FILE = Path(__file__).with_name("empty")
+PROC_MASKS = (
+    "/proc/kcore",
+    "/proc/keys",
+    "/proc/kallsyms",
+    "/proc/sysrq-trigger",
+    "/proc/timer_list",
+    "/proc/sched_debug",
+)
 
 
 def secret_blob_name(path: Path) -> str:
@@ -72,6 +83,17 @@ def copy_secrets(cfg: EnvConfig, env_root: Path) -> list[tuple[Path, Path]]:
 def _term() -> str:
     value = os.environ.get("TERM", "")
     return value if TERM_RE.match(value) else "dumb"
+
+
+def proc_mask_args() -> list[str]:
+    """Mask kernel-internal /proc files that exist on this kernel."""
+    if not EMPTY_FILE.exists():
+        raise RuntimeFailure(f"missing package data file {EMPTY_FILE}")
+    args: list[str] = []
+    for path in PROC_MASKS:
+        if Path(path).exists():
+            args.extend(["--ro-bind", str(EMPTY_FILE), path])
+    return args
 
 
 def _check_workspace(cfg: EnvConfig, project_root: Path) -> Path:
@@ -135,6 +157,7 @@ def build_argv(
         f"openjail-{cfg.name}",
         "--proc",
         "/proc",
+        *proc_mask_args(),
         "--dev",
         "/dev",
         "--tmpfs",
@@ -230,6 +253,12 @@ def build_argv(
 
 def launch(project_id: str, cfg: EnvConfig, argv: list[str]) -> int:
     unit = f"openjail-{project_id[:8]}-{cfg.name}-{os.getpid()}.scope"
+    bwrap_argv = list(argv)
+    seccomp_fd: int | None = None
+    if cfg.security_seccomp != "off":
+        seccomp_fd = seccomp.write_fd(cfg.security_seccomp)
+        bwrap_argv[1:1] = ["--seccomp", str(seccomp_fd)]
+
     command = [
         "systemd-run",
         "--user",
@@ -241,21 +270,33 @@ def launch(project_id: str, cfg: EnvConfig, argv: list[str]) -> int:
         f"--unit={unit}",
         "--",
     ]
-    # LimitNOFILE is an exec property: a scope cannot carry it, so apply the
-    # rlimit to the sandbox process instead.
-    nofile = cfg.resources.nofile
-    if nofile:
-        if shutil.which("prlimit"):
-            command.extend(["prlimit", f"--nofile={nofile}", "--"])
-        else:
-            command.extend(
-                ["sh", "-c", f"ulimit -n {nofile} 2>/dev/null; exec \"$@\"", "sh"]
-            )
-    command.extend(argv)
+    # LimitNOFILE and RLIMIT_CORE are exec properties: a scope cannot carry
+    # them, so apply the rlimits to the sandbox process instead.
+    limits = ["--core=0:0"]
+    if cfg.resources.nofile:
+        limits.append(f"--nofile={cfg.resources.nofile}")
+    if shutil.which("prlimit"):
+        command.extend(["prlimit", *limits, "--"])
+    else:
+        command.extend(
+            [
+                "sh",
+                "-c",
+                f"ulimit -n {cfg.resources.nofile} 2>/dev/null; "
+                'ulimit -c 0 2>/dev/null; exec "$@"',
+                "sh",
+            ]
+        )
+    command.extend(bwrap_argv)
     try:
-        completed = subprocess.run(command)
+        completed = subprocess.run(
+            command, pass_fds=(seccomp_fd,) if seccomp_fd is not None else ()
+        )
     except FileNotFoundError:
         raise RuntimeFailure("systemd-run is missing") from None
+    finally:
+        if seccomp_fd is not None:
+            os.close(seccomp_fd)
     return completed.returncode
 
 

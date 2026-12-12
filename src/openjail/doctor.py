@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import config, project, state
+from . import config, project, sandbox, seccomp, state
 from .errors import OpenJailError
 
 
@@ -176,9 +176,18 @@ def _security(report: Report, ctx) -> None:
     if not path:
         report.fail("security probe", "bwrap not available")
         return
+    try:
+        fd = seccomp.write_fd("default")
+    except OpenJailError as exc:
+        report.fail("security probe seccomp", str(exc))
+        return
     script = (
-        "import os, socket, sys\n"
+        "import ctypes, os, socket\n"
         "status = dict(line.split(':', 1) for line in open('/proc/self/status'))\n"
+        "libc = ctypes.CDLL(None, use_errno=True)\n"
+        "ctypes.set_errno(0)\n"
+        "libc.syscall(425, 0, 0)\n"
+        "io_uring = ctypes.get_errno()\n"
         "try:\n"
         "    socket.create_connection(('1.1.1.1', 53), 1)\n"
         "    net = 'open'\n"
@@ -188,6 +197,9 @@ def _security(report: Report, ctx) -> None:
         "print('cap=' + status['CapEff'].strip())\n"
         "print('nnp=' + status['NoNewPrivs'].strip())\n"
         "print('seccomp=' + status['Seccomp'].strip())\n"
+        "print('filters=' + status.get('Seccomp_filters', '0').strip())\n"
+        "print('io_uring=' + str(io_uring))\n"
+        "print('kallsyms=' + str(len(open('/proc/kallsyms', 'rb').read(64))))\n"
         "print('run=' + str(len(os.listdir('/run'))))\n"
         "print('net=' + net)\n"
     )
@@ -214,23 +226,37 @@ def _security(report: Report, ctx) -> None:
         "/lib64",
         "--proc",
         "/proc",
-        "--dev",
-        "/dev",
-        "--tmpfs",
-        "/run",
-        "--size",
-        "8388608",
-        "--tmpfs",
-        "/tmp",
-        "--",
-        "/usr/bin/python3",
-        "-c",
-        script,
     ]
-    result = _run(command)
-    if result is None or result.returncode != 0:
-        detail = (result.stderr if result else "").strip()
-        report.fail("security probe", detail or "sandbox did not start")
+    command.extend(sandbox.proc_mask_args())
+    command.extend(
+        [
+            "--dev",
+            "/dev",
+            "--tmpfs",
+            "/run",
+            "--size",
+            "8388608",
+            "--tmpfs",
+            "/tmp",
+            "--seccomp",
+            str(fd),
+            "--",
+            "/usr/bin/python3",
+            "-c",
+            script,
+        ]
+    )
+    try:
+        result = subprocess.run(
+            command, capture_output=True, text=True, pass_fds=(fd,)
+        )
+    except OSError as exc:
+        report.fail("security probe", str(exc))
+        return
+    finally:
+        os.close(fd)
+    if result.returncode != 0:
+        report.fail("security probe", (result.stderr or "").strip() or "sandbox did not start")
         return
     values = {}
     for line in result.stdout.splitlines():
@@ -255,9 +281,20 @@ def _security(report: Report, ctx) -> None:
     check("probe no_new_privs", values.get("nnp") == "1", f"NoNewPrivs={values.get('nnp')}")
     check("probe /run", values.get("run") == "0", f"entries={values.get('run')}")
     check("probe network", values.get("net") == "closed", f"net={values.get('net')}")
+    check("probe seccomp", values.get("seccomp") == "2", f"Seccomp={values.get('seccomp')}")
+    filters = values.get("filters", "0")
     check(
-        "probe seccomp",
-        values.get("seccomp") not in (None, "0"),
-        f"Seccomp={values.get('seccomp')} (no allowlist yet, planned for M3)",
-        warn_only=True,
+        "probe seccomp filters",
+        filters.isdigit() and int(filters) >= 1,
+        f"filters={filters}",
+    )
+    check(
+        "probe io_uring",
+        values.get("io_uring") == "1",
+        f"errno={values.get('io_uring')} (1 = EPERM)",
+    )
+    check(
+        "probe /proc mask",
+        values.get("kallsyms") == "0",
+        f"kallsyms bytes={values.get('kallsyms')}",
     )

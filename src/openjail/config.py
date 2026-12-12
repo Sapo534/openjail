@@ -33,6 +33,7 @@ ENV_KEYS = {
     "storage",
     "network",
     "secrets",
+    "security",
     "vars",
 }
 RESOURCE_KEYS = {
@@ -48,6 +49,7 @@ PROFILE_KEYS = ENV_KEYS
 GLOBAL_KEYS = {"version", "defaults", "policy"}
 POLICY_KEYS = {
     "network_modes",
+    "allow_seccomp_off",
     "allow_writable_usr",
     "allow_persistent_usr",
     "max_memory",
@@ -75,6 +77,7 @@ DEFAULTS: dict[str, Any] = {
     "storage": {"soft_max": "10G"},
     "network": {"mode": "off"},
     "secrets": {"allow": []},
+    "security": {"seccomp": "default"},
     "vars": {},
 }
 
@@ -101,6 +104,7 @@ class EnvConfig:
     resources: Resources
     storage_soft_max: int
     network_mode: str
+    security_seccomp: str
     secrets: tuple[str, ...]
     vars: dict[str, str] = field(default_factory=dict)
 
@@ -123,6 +127,7 @@ class EnvConfig:
             },
             "storage_soft_max": self.storage_soft_max,
             "network_mode": self.network_mode,
+            "security_seccomp": self.security_seccomp,
             "secrets": list(self.secrets),
             "vars": dict(self.vars),
         }
@@ -139,6 +144,7 @@ class Policy:
     max_cpu_quota: int
     max_tmp_size: int
     secrets_paths: tuple[str, ...]
+    allow_seccomp_off: bool
 
 
 @dataclass(frozen=True)
@@ -157,6 +163,7 @@ DEFAULT_POLICY = Policy(
     max_cpu_quota=800,
     max_tmp_size=2 * GIB,
     secrets_paths=(),
+    allow_seccomp_off=False,
 )
 DEFAULT_GLOBAL = GlobalConfig(default_profile="opencode", policy=DEFAULT_POLICY)
 
@@ -270,6 +277,9 @@ def load_global(config_dir: Path) -> GlobalConfig:
             policy_raw.get("max_tmp_size", base.max_tmp_size), where="policy.max_tmp_size"
         ),
         secrets_paths=tuple(str(p) for p in policy_raw.get("secrets_paths", base.secrets_paths)),
+        allow_seccomp_off=bool(
+            policy_raw.get("allow_seccomp_off", base.allow_seccomp_off)
+        ),
     )
     return GlobalConfig(default_profile=profile, policy=policy)
 
@@ -373,6 +383,14 @@ def resolve_env(
     if network_mode not in ("off", "slirp"):
         raise ConfigError(f"[env.{name}]: invalid network mode {network_mode!r}")
 
+    security_raw = merged["security"]
+    if not isinstance(security_raw, dict):
+        raise ConfigError(f"[env.{name}.security] must be a table")
+    _check_keys(security_raw, {"seccomp"}, f"[env.{name}.security]")
+    security_seccomp = security_raw.get("seccomp", "default")
+    if security_seccomp not in ("off", "default", "strict"):
+        raise ConfigError(f"[env.{name}]: invalid seccomp level {security_seccomp!r}")
+
     secrets_raw = merged["secrets"]
     if not isinstance(secrets_raw, dict):
         raise ConfigError(f"[env.{name}.secrets] must be a table")
@@ -420,6 +438,7 @@ def resolve_env(
         usr=usr,
         network_mode=network_mode,
         secrets=allow,
+        seccomp=security_seccomp,
     )
 
     return EnvConfig(
@@ -432,6 +451,7 @@ def resolve_env(
         resources=resources,
         storage_soft_max=soft_max,
         network_mode=network_mode,
+        security_seccomp=security_seccomp,
         secrets=tuple(allow),
         vars=env_vars,
     )
@@ -445,12 +465,18 @@ def _enforce_policy(
     usr: str,
     network_mode: str,
     secrets: list[str],
+    seccomp: str,
 ) -> None:
     where = f"[env.{name}]"
     if usr in ("ephemeral", "persistent") and not policy.allow_writable_usr:
         raise PolicyError(f"{where}: writable /usr is disabled by the global policy")
     if usr == "persistent" and not policy.allow_persistent_usr:
         raise PolicyError(f"{where}: persistent /usr is disabled by the global policy")
+    if seccomp == "off" and not policy.allow_seccomp_off:
+        raise PolicyError(
+            f"{where}: seccomp is disabled by the global policy; "
+            "set allow_seccomp_off = true to accept the weaker sandbox"
+        )
     if network_mode not in policy.network_modes:
         raise PolicyError(
             f"{where}: network mode {network_mode!r} is not allowed by the global policy "

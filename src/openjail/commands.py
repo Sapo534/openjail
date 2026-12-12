@@ -156,6 +156,7 @@ def cmd_create(args) -> int:
         f" tasks={res.tasks_max} nofile={res.nofile} tmp={format_bytes(res.tmp_size)}"
     )
     print(f"  network    {cfg.network_mode}")
+    print(f"  seccomp    {cfg.security_seccomp}")
     print(f"next: openjail enter {cfg.name}")
     return 0
 
@@ -341,6 +342,7 @@ def cmd_inspect(args) -> int:
         "git": cfg.git,
         "usr": cfg.usr,
         "network": cfg.network_mode,
+        "seccomp": cfg.security_seccomp,
         "secrets": list(cfg.secrets),
         "resources": cfg.to_dict()["resources"],
         "storage_soft_max": cfg.storage_soft_max,
@@ -375,6 +377,7 @@ def cmd_inspect(args) -> int:
     print(f"workspace  {payload['workspace']} ({payload['workspace_mode']}, git={payload['git']})")
     print(f"usr        {payload['usr']}")
     print(f"network    {payload['network']}")
+    print(f"seccomp    {payload['seccomp']}")
     print(f"secrets    {', '.join(payload['secrets']) or '-'}")
     res = cfg.resources
     print(
@@ -441,6 +444,7 @@ profile = "opencode"
 
 [policy]
 network_modes        = ["off"]
+allow_seccomp_off    = false
 allow_writable_usr   = true
 allow_persistent_usr = true
 max_memory           = "16G"

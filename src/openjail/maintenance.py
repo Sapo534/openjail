@@ -23,6 +23,7 @@ def flatten(config_dict: dict[str, Any]) -> dict[str, Any]:
         "usr": config_dict.get("usr"),
         "git": config_dict.get("git"),
         "network": config_dict.get("network_mode"),
+        "seccomp": config_dict.get("security_seccomp"),
         "secrets": list(config_dict.get("secrets", [])),
         "vars": dict(config_dict.get("vars", {})),
         "cpu_quota": resources_dict.get("cpu_quota"),

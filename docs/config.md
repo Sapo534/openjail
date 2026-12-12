@@ -39,7 +39,10 @@ tmp_size = "512M"            # tmpfs mounted at /tmp
 soft_max = "30G"             # bookkeeping only, no hard quota
 
 [env.opencode.network]
-mode = "off"                 # off | slirp (slirp is not implemented in M1)
+mode = "off"                 # off | proxy
+allow = []                   # hostnames or *.suffix (proxy mode only)
+ports = [443, 80]
+allow_private = false        # allow loopback/private targets
 
 [env.opencode.secrets]
 allow = []                   # absolute paths, constrained by the global policy
@@ -76,6 +79,7 @@ profile = "opencode"
 
 [policy]
 network_modes        = ["off"]
+egress_allow         = []
 allow_writable_usr   = true
 allow_persistent_usr = true
 allow_seccomp_off    = false
@@ -130,6 +134,20 @@ home keep their absolute path.
 
 Secrets are re-copied on every `create`/`enter`, so a rotated token is picked up
 without rebuilding.
+
+## Network
+
+`off` is the default. `proxy` is accepted only when the global policy lists
+it in `network_modes`, and every host in `allow` must be covered by
+`policy.egress_allow` - a repository can narrow the list but never add a
+destination on its own. Wildcards (`*.example.com`) match subdomains only.
+The proxy resolves names on the host, pins the address, rejects private
+addresses by default and logs every decision. See
+[egress.md](egress.md).
+
+Session wiring (the in-jail bridge) lands in M4b; until then `enter`/`run` on
+a `proxy` environment fail with a clear error instead of silently falling
+back to `off`.
 
 ## Git modes
 

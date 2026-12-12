@@ -6,7 +6,8 @@ Isolated, disposable Linux environments for AI agents, built on `bubblewrap`,
 > Not affiliated with the dormant `waneck/openjail` project (2016), which is an
 > unrelated sandbox with the same name.
 
-**Status: M3.** Declarative project config, zero-root sandbox, aggregate cgroup
+**Status: M4 in progress.** M3 is released as v0.3.0; the M4 host-side egress
+proxy is merged, session wiring lands next. Declarative project config, zero-root sandbox, aggregate cgroup
 limits, lifecycle commands, drift detection, a seccomp denylist and `/proc`
 masking. Egress control is planned for M4 - read
 [docs/limitations.md](docs/limitations.md) before trusting it with hostile code.

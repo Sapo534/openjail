@@ -90,5 +90,7 @@ covert exfiltration when network access is enabled.
 
 - **M3 (done)**: seccomp denylist, `/proc` masking, `RLIMIT_CORE=0`.
 - **Later**: seccomp allowlist and Landlock as a second layer.
-- **M4**: network namespace plus a userspace egress proxy with a host allowlist.
+- **M4a (done)**: host-side filtering proxy, allowlist, DNS pinning and the
+  policy ceiling.
+- **M4b**: in-jail bridge and session wiring.
 - **Later**: hard disk quota through a root helper or loop mount, time namespace.

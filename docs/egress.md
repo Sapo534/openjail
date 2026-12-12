@@ -1,0 +1,88 @@
+# Egress control (M4)
+
+M4 replaces "network is off" with an optional, auditable exit. The default is
+still `off`.
+
+## Modes
+
+| Mode | What it does | Use |
+| --- | --- | --- |
+| `off` | network namespace with only loopback, no DNS | default, untrusted code |
+| `proxy` | no route out; a loopback bridge to the filtering proxy | agent work against APIs and registries |
+| `open` | full NAT through `slirp4netns` (M4c) | package installs, explicitly unsafe |
+
+`proxy` is only accepted when the global policy lists it in `network_modes`.
+
+## Two levels of trust
+
+The project config arrives with a clone, so it cannot choose destinations on its
+own. The global policy defines the universe and the project may only narrow it:
+
+```toml
+# ~/.config/openjail/config.toml - trusted
+[policy]
+network_modes = ["off", "proxy"]
+egress_allow  = ["api.github.com", "*.npmjs.org"]
+```
+
+```toml
+# .openjail/config.toml - untrusted
+[env.open.network]
+mode = "proxy"
+allow = ["api.github.com"]
+ports = [443]
+```
+
+A host outside `egress_allow` is a policy violation (exit 4). Wildcards match
+subdomains only: `*.example.com` does not cover `example.com`.
+
+## What the proxy enforces
+
+- `CONNECT host:port` and plain HTTP absolute-form requests.
+- Host normalization (lowercase, trailing dot removed, IDNA) and rejection of
+  IP literals.
+- Ports are restricted (default 443 and 80).
+- DNS is resolved **on the host**, once, and the connection is made to the
+  pinned address. With `allow_private = false` (the default) any loopback,
+  private, link-local, multicast or reserved address is refused, which blocks
+  DNS-rebinding to host services.
+- Every decision is appended to `egress.log` in the instance directory:
+  `time env=... host=... port=... decision=allow|deny reason=...`. No payload
+  content is logged.
+- Connection count, header size and handshake time are bounded.
+
+## Architecture (M4a → M4b)
+
+```
+jail netns (no route)
+  └ 127.0.0.1:3128  in-jail bridge            (M4b)
+        └ unix socket in the instance dir     (M4b)
+              └ host proxy                    (M4a, this module)
+                    └ allowlist + DNS pinning + log
+```
+
+M4a ships the host proxy and the config/policy layer. Until M4b wires the
+bridge, `enter` and `run` on a `proxy` environment stop with a clear error
+instead of silently behaving like `off`.
+
+## What it does not do
+
+- **No raw TCP or UDP.** Only HTTP(S) through the proxy; SSH, databases and
+  arbitrary protocols do not work.
+- **No DNS in the jail.** Tools must use the proxy; anything that resolves
+  names locally fails.
+- **No TLS interception.** The allowlist is by host and port; an allowed host
+  can still receive anything the agent sends. That is the exfiltration channel
+  and it must be documented, not hidden.
+- **No TLS content filtering**, path rules or bandwidth limits.
+
+## Bypass analysis
+
+- The jail's netns has no route, so a direct connection fails immediately.
+- The only reachable filesystem socket is the mounted proxy socket.
+- The agent may connect to the socket directly; the host proxy applies the same
+  rules.
+- The agent may resolve names with its own DoH client; there is no route to any
+  resolver.
+- A compromised proxy is a host-side process running as the user; it is the
+  smallest practical attack surface (no shell, no third-party code).

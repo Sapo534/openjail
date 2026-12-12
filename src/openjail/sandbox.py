@@ -11,6 +11,7 @@ import hashlib
 import os
 import pwd
 import re
+import select
 import shutil
 import stat
 import subprocess
@@ -38,6 +39,7 @@ TERM_RE = re.compile(r"^[A-Za-z0-9._+-]{1,64}$")
 EMPTY_FILE = Path(__file__).with_name("empty")
 BRIDGE_FILE = Path(__file__).with_name("bridge.py")
 PROXY_PORT = 3128
+SLIRP_DNS = "10.0.2.3"
 EGRESS_SOCKET = "/run/openjail/egress.sock"
 BRIDGE_INSIDE = "/run/openjail/bridge.py"
 PROC_MASKS = (
@@ -149,56 +151,63 @@ def build_argv(
         relative_cwd = Path(".")
     inside_cwd = str(workspace / relative_cwd)
     jail_home = instance_root / "home"
+    user_name = "root" if cfg.network_mode == "open" else pwd.getpwuid(os.getuid()).pw_name
 
-    argv: list[str] = [
-        "bwrap",
-        "--unshare-all",
-        "--unshare-user",
-        "--disable-userns",
-        "--clearenv",
-        "--setenv",
-        "PATH",
-        "/usr/local/bin:/usr/bin:/bin",
-        "--setenv",
-        "HOME",
-        HOME_INSIDE,
-        "--setenv",
-        "TERM",
-        _term(),
-        "--setenv",
-        "USER",
-        pwd.getpwuid(os.getuid()).pw_name,
-        "--setenv",
-        "LOGNAME",
-        pwd.getpwuid(os.getuid()).pw_name,
-        "--setenv",
-        "SHELL",
-        "/bin/sh",
-        "--setenv",
-        "LANG",
-        "C.UTF-8",
-        "--setenv",
-        "OPENJAIL_JAIL",
-        "1",
-        "--hostname",
-        f"openjail-{cfg.name}",
-        "--proc",
-        "/proc",
-        *proc_mask_args(),
-        "--dev",
-        "/dev",
-        "--tmpfs",
-        "/run",
-        "--size",
-        str(cfg.resources.tmp_size),
-        "--tmpfs",
-        "/tmp",
-        "--tmpfs",
-        "/home",
-        "--bind",
-        str(jail_home),
-        HOME_INSIDE,
-    ]
+    argv: list[str] = ["bwrap", "--unshare-all"]
+    if cfg.network_mode == "open":
+        # Explicitly unsafe: keep the host network namespace.
+        argv.append("--share-net")
+    argv.extend(
+        [
+            "--unshare-user",
+            *(["--uid", "0", "--gid", "0", "--cap-drop", "ALL"]
+              if cfg.network_mode == "open" else []),
+            "--disable-userns",
+            "--clearenv",
+            "--setenv",
+            "PATH",
+            "/usr/local/bin:/usr/bin:/bin",
+            "--setenv",
+            "HOME",
+            HOME_INSIDE,
+            "--setenv",
+            "TERM",
+            _term(),
+            "--setenv",
+            "USER",
+            user_name,
+            "--setenv",
+            "LOGNAME",
+            user_name,
+            "--setenv",
+            "SHELL",
+            "/bin/sh",
+            "--setenv",
+            "LANG",
+            "C.UTF-8",
+            "--setenv",
+            "OPENJAIL_JAIL",
+            "1",
+            "--hostname",
+            f"openjail-{cfg.name}",
+            "--proc",
+            "/proc",
+            *proc_mask_args(),
+            "--dev",
+            "/dev",
+            "--tmpfs",
+            "/run",
+            "--size",
+            str(cfg.resources.tmp_size),
+            "--tmpfs",
+            "/tmp",
+            "--tmpfs",
+            "/home",
+            "--bind",
+            str(jail_home),
+            HOME_INSIDE,
+        ]
+    )
 
     for key, value in cfg.vars.items():
         argv.extend(["--setenv", key, value])
@@ -255,6 +264,12 @@ def build_argv(
         path = Path(directory)
         if path.is_dir():
             argv.extend(["--ro-bind", str(path), str(path)])
+    if cfg.network_mode == "open":
+        resolv = instance_root / "net" / "resolv.conf"
+        argv.extend(["--ro-bind", str(resolv), "/etc/resolv.conf"])
+        hosts = Path("/etc/hosts")
+        if hosts.exists():
+            argv.extend(["--ro-bind", str(hosts), str(hosts)])
     openssl_cnf = Path("/etc/ssl/openssl.cnf")
     if openssl_cnf.exists():
         argv.extend(["--ro-bind", str(openssl_cnf), str(openssl_cnf)])
@@ -309,64 +324,18 @@ def build_argv(
     return argv
 
 
-def launch(project_id: str, cfg: EnvConfig, argv: list[str]) -> int:
-    unit = f"openjail-{project_id[:8]}-{cfg.name}-{os.getpid()}.scope"
-    bwrap_argv = list(argv)
-    seccomp_fd: int | None = None
-    proxy_process: subprocess.Popen[str] | None = None
-    socket_path: Path | None = None
-    if cfg.network_mode == "proxy":
-        env_root = state.env_dir(project_id, cfg.name)
-        net_dir = state.ensure_dir(env_root / "net")
-        socket_path = egress_socket_path(cfg.name)
-        _ensure_socket_dir(socket_path.parent)
-        arguments = [
-            sys.executable,
-            "-m",
-            "openjail.egress",
-            "--socket",
-            str(socket_path),
-            "--label",
-            cfg.name,
-            "--log",
-            str(net_dir / "egress.log"),
-            "--parent-pid",
-            str(os.getpid()),
-        ]
-        for pattern in cfg.network_allow:
-            arguments.extend(["--allow", pattern])
-        for port in cfg.network_ports:
-            arguments.extend(["--port", str(port)])
-        if cfg.network_allow_private:
-            arguments.append("--allow-private")
-        proxy_process = subprocess.Popen(
-            arguments,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        deadline = time.monotonic() + 5
-        while not socket_path.exists():
-            if proxy_process.poll() is not None:
-                detail = (
-                    proxy_process.stderr.read()
-                    if proxy_process.stderr is not None
-                    else ""
-                )
-                raise RuntimeFailure(
-                    f"egress proxy failed to start: {detail.strip()}"
-                )
-            if time.monotonic() > deadline:
-                proxy_process.terminate()
-                raise RuntimeFailure(
-                    "egress proxy did not create its socket in time"
-                )
-            time.sleep(0.02)
-    if cfg.security_seccomp != "off":
-        seccomp_fd = seccomp.write_fd(cfg.security_seccomp)
-        bwrap_argv[1:1] = ["--seccomp", str(seccomp_fd)]
+def _close(fd: int) -> int:
+    if fd >= 0:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    return -1
 
-    command = [
+
+def _systemd_prefix(project_id: str, cfg: EnvConfig) -> list[str]:
+    unit = f"openjail-{project_id[:8]}-{cfg.name}-{os.getpid()}.scope"
+    return [
         "systemd-run",
         "--user",
         "--scope",
@@ -377,30 +346,206 @@ def launch(project_id: str, cfg: EnvConfig, argv: list[str]) -> int:
         f"--unit={unit}",
         "--",
     ]
+
+
+def _rlimit_prefix(cfg: EnvConfig) -> list[str]:
     # LimitNOFILE and RLIMIT_CORE are exec properties: a scope cannot carry
     # them, so apply the rlimits to the sandbox process instead.
     limits = ["--core=0:0"]
     if cfg.resources.nofile:
         limits.append(f"--nofile={cfg.resources.nofile}")
     if shutil.which("prlimit"):
-        command.extend(["prlimit", *limits, "--"])
-    else:
-        command.extend(
-            [
-                "sh",
-                "-c",
-                f"ulimit -n {cfg.resources.nofile} 2>/dev/null; "
-                'ulimit -c 0 2>/dev/null; exec "$@"',
-                "sh",
-            ]
-        )
-    command.extend(bwrap_argv)
+        return ["prlimit", *limits, "--"]
+    return [
+        "sh",
+        "-c",
+        f"ulimit -n {cfg.resources.nofile} 2>/dev/null; "
+        'ulimit -c 0 2>/dev/null; exec "$@"',
+        "sh",
+    ]
+
+
+def _run_scope(
+    project_id: str, cfg: EnvConfig, bwrap_argv: list[str], seccomp_fd: int | None
+) -> int:
+    command = [*_systemd_prefix(project_id, cfg), *_rlimit_prefix(cfg), *bwrap_argv]
     try:
         completed = subprocess.run(
             command, pass_fds=(seccomp_fd,) if seccomp_fd is not None else ()
         )
     except FileNotFoundError:
         raise RuntimeFailure("systemd-run is missing") from None
+    return completed.returncode
+
+
+def _run_open(
+    project_id: str, cfg: EnvConfig, bwrap_argv: list[str], seccomp_fd: int | None
+) -> int:
+    slirp = shutil.which("slirp4netns")
+    unshare = shutil.which("unshare")
+    if slirp is None or unshare is None:
+        raise RuntimeFailure(
+            "network.mode=open needs slirp4netns and unshare (util-linux)"
+        )
+
+    pid_r, pid_w = os.pipe()
+    go_r, go_w = os.pipe()
+    ready_r, ready_w = os.pipe()
+    exit_r, exit_w = os.pipe()
+    script = f'echo $$ >&{pid_w}\nread -r _ <&{go_r} || exit 1\nexec "$@"\n'
+    command = [
+        *_systemd_prefix(project_id, cfg),
+        *_rlimit_prefix(cfg),
+        unshare,
+        "-Un",
+        "--map-root-user",
+        "--fork",
+        "--kill-child",
+        "sh",
+        "-c",
+        script,
+        "sh",
+        *bwrap_argv,
+    ]
+    pass_fds = [pid_w, go_r]
+    if seccomp_fd is not None:
+        pass_fds.append(seccomp_fd)
+
+    process: subprocess.Popen | None = None
+    slirp_process: subprocess.Popen[str] | None = None
+    try:
+        process = subprocess.Popen(command, pass_fds=tuple(pass_fds))
+        pid_w = _close(pid_w)
+        go_r = _close(go_r)
+
+        readable, _, _ = select.select([pid_r], [], [], 5)
+        if not readable:
+            raise RuntimeFailure("timed out waiting for the network namespace")
+        raw = os.read(pid_r, 64)
+        if not raw:
+            raise RuntimeFailure("the network wrapper exited before reporting its pid")
+        try:
+            outer_pid = int(raw.decode("ascii").strip())
+        except ValueError:
+            raise RuntimeFailure(f"unexpected network wrapper output: {raw!r}") from None
+
+        slirp_command = [
+            slirp,
+            "-c",
+            "--disable-host-loopback",
+            "--mtu=65520",
+            "--netns-type=path",
+            f"/proc/{outer_pid}/ns/net",
+            f"--userns-path=/proc/{outer_pid}/ns/user",
+            f"--ready-fd={ready_w}",
+            f"--exit-fd={exit_r}",
+            "tap0",
+        ]
+        slirp_process = subprocess.Popen(
+            slirp_command,
+            pass_fds=(ready_w, exit_r),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        ready_w = _close(ready_w)
+        exit_r = _close(exit_r)
+
+        readable, _, _ = select.select([ready_r], [], [], 5)
+        if not readable or not os.read(ready_r, 1):
+            detail = (
+                slirp_process.stderr.read() if slirp_process.stderr is not None else ""
+            )
+            raise RuntimeFailure(f"slirp4netns failed to start: {detail.strip()}")
+
+        os.write(go_w, b"go\n")
+        go_w = _close(go_w)
+        return process.wait()
+    finally:
+        pid_w = _close(pid_w)
+        go_r = _close(go_r)
+        go_w = _close(go_w)
+        ready_w = _close(ready_w)
+        exit_r = _close(exit_r)
+        exit_w = _close(exit_w)
+        if slirp_process is not None:
+            try:
+                slirp_process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                slirp_process.kill()
+                slirp_process.wait()
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        pid_r = _close(pid_r)
+        ready_r = _close(ready_r)
+
+
+def launch(project_id: str, cfg: EnvConfig, argv: list[str]) -> int:
+    bwrap_argv = list(argv)
+    seccomp_fd: int | None = None
+    if cfg.security_seccomp != "off":
+        seccomp_fd = seccomp.write_fd(cfg.security_seccomp)
+        bwrap_argv[1:1] = ["--seccomp", str(seccomp_fd)]
+
+    proxy_process: subprocess.Popen[str] | None = None
+    socket_path: Path | None = None
+    try:
+        if cfg.network_mode == "proxy":
+            env_root = state.env_dir(project_id, cfg.name)
+            net_dir = state.ensure_dir(env_root / "net")
+            socket_path = egress_socket_path(cfg.name)
+            _ensure_socket_dir(socket_path.parent)
+            arguments = [
+                sys.executable,
+                "-m",
+                "openjail.egress",
+                "--socket",
+                str(socket_path),
+                "--label",
+                cfg.name,
+                "--log",
+                str(net_dir / "egress.log"),
+                "--parent-pid",
+                str(os.getpid()),
+            ]
+            for pattern in cfg.network_allow:
+                arguments.extend(["--allow", pattern])
+            for port in cfg.network_ports:
+                arguments.extend(["--port", str(port)])
+            if cfg.network_allow_private:
+                arguments.append("--allow-private")
+            proxy_process = subprocess.Popen(
+                arguments,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            deadline = time.monotonic() + 5
+            while not socket_path.exists():
+                if proxy_process.poll() is not None:
+                    detail = (
+                        proxy_process.stderr.read()
+                        if proxy_process.stderr is not None
+                        else ""
+                    )
+                    raise RuntimeFailure(
+                        f"egress proxy failed to start: {detail.strip()}"
+                    )
+                if time.monotonic() > deadline:
+                    proxy_process.terminate()
+                    raise RuntimeFailure(
+                        "egress proxy did not create its socket in time"
+                    )
+                time.sleep(0.02)
+
+        if cfg.network_mode == "open":
+            return _run_open(project_id, cfg, bwrap_argv, seccomp_fd)
+        return _run_scope(project_id, cfg, bwrap_argv, seccomp_fd)
     finally:
         if seccomp_fd is not None:
             os.close(seccomp_fd)
@@ -413,7 +558,6 @@ def launch(project_id: str, cfg: EnvConfig, argv: list[str]) -> int:
                 proxy_process.wait()
         if socket_path is not None:
             socket_path.unlink(missing_ok=True)
-    return completed.returncode
 
 
 def is_tty() -> bool:

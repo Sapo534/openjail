@@ -94,6 +94,12 @@ def build_parser() -> argparse.ArgumentParser:
     config.add_argument("--print", action="store_true")
     config.set_defaults(func=commands.cmd_config)
 
+    egress = sub.add_parser("egress", help="show the proxy decision log")
+    egress.add_argument("env")
+    egress.add_argument("-n", "--lines", type=int, default=20)
+    egress.add_argument("-f", "--follow", action="store_true")
+    egress.set_defaults(func=commands.cmd_egress)
+
     projects = sub.add_parser("projects", help="list all OpenJail instances")
     projects.add_argument("--json", action="store_true")
     projects.set_defaults(func=commands.cmd_projects)

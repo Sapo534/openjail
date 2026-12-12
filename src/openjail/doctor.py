@@ -157,6 +157,14 @@ def _project_checks(report: Report, ctx) -> None:
             report.ok(f"env {name}", f"workspace {workspace}")
         else:
             report.fail(f"env {name}", f"workspace {workspace} is missing or escapes the root")
+        if cfg.network_mode == "open":
+            report.warn(
+                f"env {name} network",
+                "open mode uses slirp NAT and runs as uid 0 inside",
+            )
+            for tool in ("slirp4netns", "unshare"):
+                if shutil.which(tool) is None:
+                    report.fail(f"env {name} {tool}", f"{tool} is not installed")
         for secret in cfg.secrets:
             path = Path(secret).expanduser()
             if path.exists():

@@ -52,6 +52,7 @@ POLICY_KEYS = {
     "network_modes",
     "allow_seccomp_off",
     "egress_allow",
+    "allow_open_network",
     "allow_writable_usr",
     "allow_persistent_usr",
     "max_memory",
@@ -159,6 +160,7 @@ class Policy:
     secrets_paths: tuple[str, ...]
     allow_seccomp_off: bool
     egress_allow: tuple[str, ...]
+    allow_open_network: bool
 
 
 @dataclass(frozen=True)
@@ -179,6 +181,7 @@ DEFAULT_POLICY = Policy(
     secrets_paths=(),
     allow_seccomp_off=False,
     egress_allow=(),
+    allow_open_network=False,
 )
 DEFAULT_GLOBAL = GlobalConfig(default_profile="opencode", policy=DEFAULT_POLICY)
 
@@ -298,6 +301,9 @@ def load_global(config_dir: Path) -> GlobalConfig:
         egress_allow=_parse_egress_allow(
             policy_raw.get("egress_allow", base.egress_allow), path
         ),
+        allow_open_network=bool(
+            policy_raw.get("allow_open_network", base.allow_open_network)
+        ),
     )
     return GlobalConfig(default_profile=profile, policy=policy)
 
@@ -413,9 +419,10 @@ def resolve_env(
         network_raw, {"mode", "allow", "ports", "allow_private"}, f"[env.{name}.network]"
     )
     network_mode = network_raw.get("mode", "off")
-    if network_mode not in ("off", "proxy"):
+    if network_mode not in ("off", "proxy", "open"):
         raise ConfigError(
-            f"[env.{name}]: invalid network mode {network_mode!r} (off | proxy)"
+            f"[env.{name}]: invalid network mode {network_mode!r} "
+            "(off | proxy | open)"
         )
     allow_raw = network_raw.get("allow", [])
     if not isinstance(allow_raw, list) or not all(isinstance(p, str) for p in allow_raw):
@@ -436,6 +443,15 @@ def resolve_env(
         if not 0 < port < 65536:
             raise ConfigError(f"[env.{name}.network].ports: invalid port {port}")
     allow_private = bool(network_raw.get("allow_private", False))
+    if network_mode != "proxy" and (
+        network_allow
+        or allow_private
+        or ports_raw != [443, 80]
+    ):
+        raise ConfigError(
+            f"[env.{name}.network]: allow, ports and allow_private are only "
+            "valid with mode=proxy"
+        )
 
     security_raw = merged["security"]
     if not isinstance(security_raw, dict):
@@ -540,6 +556,11 @@ def _enforce_policy(
         raise PolicyError(
             f"{where}: network mode {network_mode!r} is not allowed by the global policy "
             f"(allowed: {', '.join(policy.network_modes)})"
+        )
+    if network_mode == "open" and not policy.allow_open_network:
+        raise PolicyError(
+            f"{where}: open networking is disabled by the global policy; "
+            "set allow_open_network = true to accept the unsafe mode"
         )
     if network_mode == "proxy":
         uncovered = egress.find_uncovered(

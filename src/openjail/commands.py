@@ -8,6 +8,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -80,6 +81,17 @@ def ensure_runtime(ctx: Context, name: str) -> tuple[EnvConfig, str]:
         if cfg.network_mode == "proxy" and shutil.which("python3") is None:
             raise RuntimeFailure(
                 "network.mode=proxy needs python3 inside the jail"
+            )
+        if cfg.network_mode == "open":
+            for tool in ("slirp4netns", "unshare"):
+                if shutil.which(tool) is None:
+                    raise RuntimeFailure(
+                        f"network.mode=open needs {tool}; install it first"
+                    )
+            state.atomic_write(
+                env_root / "net" / "resolv.conf",
+                f"nameserver {sandbox.SLIRP_DNS}\n",
+                mode=0o644,
             )
         sandbox.copy_secrets(cfg, env_root)
         resources.ensure_slice(project_id, cfg)
@@ -165,6 +177,8 @@ def cmd_create(args) -> int:
         allow = ",".join(cfg.network_allow) or "-"
         ports = ",".join(str(port) for port in cfg.network_ports)
         network += f" allow={allow} ports={ports}"
+    elif cfg.network_mode == "open":
+        network += " (UNSAFE: NAT via slirp4netns, uid 0 inside)"
     print(f"  network    {network}")
     print(f"  seccomp    {cfg.security_seccomp}")
     print(f"next: openjail enter {cfg.name}")
@@ -397,6 +411,8 @@ def cmd_inspect(args) -> int:
         allow = ",".join(payload["network_allow"]) or "-"
         ports = ",".join(str(port) for port in payload["network_ports"])
         network += f" allow={allow} ports={ports}"
+    elif cfg.network_mode == "open":
+        network += " (UNSAFE: NAT via slirp4netns, uid 0 inside)"
     print(f"network    {network}")
     if payload.get("egress_log"):
         print(f"egress     {payload['egress_log']}")
@@ -468,6 +484,7 @@ profile = "opencode"
 [policy]
 network_modes        = ["off"]
 egress_allow         = []
+allow_open_network   = false
 allow_seccomp_off    = false
 allow_writable_usr   = true
 allow_persistent_usr = true
@@ -707,3 +724,36 @@ def cmd_projects(args) -> int:
         label = "ok" if info["alive"] else "stale"
         print(f"{info['id'][:8]:<10} {len(info['envs']):<5} {label:<7} {info['root'] or '-'}")
     return 0
+
+
+def cmd_egress(args) -> int:
+    ctx = load_context(args.project_dir)
+    cfg = resolve(ctx, args.env)
+    if cfg.network_mode != "proxy":
+        raise UsageError("the egress log exists only in proxy mode")
+    if args.lines < 1:
+        raise UsageError("--lines must be positive")
+    project_id = _project_id_or_none(ctx)
+    if project_id is None or not state.env_exists(project_id, args.env):
+        raise NotFound(f"environment {args.env!r} has not been created")
+    path = state.env_dir(project_id, args.env) / "net" / "egress.log"
+    if not path.exists():
+        raise NotFound(f"no egress log at {path}")
+
+    with open(path, encoding="utf-8") as handle:
+        lines = handle.readlines()
+    for line in lines[-args.lines :]:
+        print(line.rstrip())
+    if not args.follow:
+        return 0
+    try:
+        with open(path, encoding="utf-8") as handle:
+            handle.seek(0, os.SEEK_END)
+            while True:
+                line = handle.readline()
+                if line:
+                    print(line.rstrip(), flush=True)
+                else:
+                    time.sleep(0.5)
+    except KeyboardInterrupt:
+        return 0

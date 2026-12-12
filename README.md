@@ -92,3 +92,7 @@ python3 -m venv .venv
 
 M0 measurements and the surprising bits (`systemd-run` env expansion, slice name
 nesting, tmpfs accounting) are in [docs/m0-findings.md](docs/m0-findings.md).
+
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # M0 spike for OpenJail.
 #
 # Validates the runtime assumptions behind the design on a real host:

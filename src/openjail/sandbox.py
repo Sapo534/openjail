@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Build the bubblewrap command line.
 
 Every flag here is load-bearing. See docs/limitations.md for what this does and

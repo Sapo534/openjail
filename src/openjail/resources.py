@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """cgroup v2 limits through a systemd user slice.
 
 Verified in M0: MemoryMax/MemoryHigh/MemorySwapMax/TasksMax/CPUQuota apply to the

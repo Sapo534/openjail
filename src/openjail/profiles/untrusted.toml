@@ -1,0 +1,26 @@
+# OpenJail built-in profile: run code you do not trust.
+#
+# The workspace stays writable (most agents are useless without it), but .git is
+# mounted read-only so the agent cannot plant hooks that would run on the host.
+# For maximum caution set workspace_mode = "ro" in the project config.
+usr = "ephemeral"
+workspace_mode = "rw"
+git = "ro"
+
+[resources]
+cpu_quota = "100%"
+memory_max = "1G"
+memory_high = "768M"
+swap_max = "0"
+tasks_max = 128
+nofile = 2048
+tmp_size = "64M"
+
+[storage]
+soft_max = "5G"
+
+[network]
+mode = "off"
+
+[secrets]
+allow = []

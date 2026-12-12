@@ -1,0 +1,19 @@
+# OpenJail built-in profile: small, read-only toolchain.
+usr = "ro"
+workspace_mode = "rw"
+git = "rw"
+
+[resources]
+cpu_quota = "200%"
+memory_max = "2G"
+memory_high = "1536M"
+swap_max = "0"
+tasks_max = 256
+nofile = 4096
+tmp_size = "128M"
+
+[storage]
+soft_max = "10G"
+
+[network]
+mode = "off"

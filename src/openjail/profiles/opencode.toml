@@ -1,0 +1,27 @@
+# OpenJail built-in profile: interactive coding agent.
+# Softened relative to the concept document: 6G/5G is enough for node + tsc
+# while leaving the host room to breathe. Tune per project in .openjail/config.toml.
+usr = "persistent"
+workspace_mode = "rw"
+git = "rw"
+
+[resources]
+cpu_quota = "400%"
+memory_max = "6G"
+memory_high = "5G"
+swap_max = "0"
+tasks_max = 1024
+nofile = 8192
+tmp_size = "512M"
+
+[storage]
+soft_max = "30G"
+
+[network]
+mode = "off"
+
+[secrets]
+allow = []
+
+[vars]
+LANG = "C.UTF-8"

@@ -85,9 +85,12 @@ def ensure_slice(project_id: str, cfg: EnvConfig) -> str:
     return name
 
 
-def stop_slice(project_id: str, env: str) -> None:
-    name = state.slice_name(project_id, env)
+def stop_unit(name: str) -> None:
     _run(["systemctl", "--user", "stop", name], check=False)
+
+
+def stop_slice(project_id: str, env: str) -> None:
+    stop_unit(state.slice_name(project_id, env))
 
 
 def cleanup_project_slice(project_id: str) -> None:
@@ -129,13 +132,103 @@ def pids(project_id: str, env: str) -> list[int]:
     return sorted(found)
 
 
+def _limit(value: str | None) -> int | str | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return value  # "max" means unlimited and must not equal 0
+
+
+def live_limits(project_id: str, env: str) -> dict[str, int | str | None] | None:
+    cgroup = state.slice_cgroup(project_id, env)
+    if not cgroup.is_dir():
+        return None
+    cpu = _read(cgroup / "cpu.max") or ""
+    quota: int | str | None = None
+    if cpu and cpu != "max":
+        first = cpu.split()[0]
+        if first.isdigit():
+            quota = int(first) // 1000
+    return {
+        "memory_max": _limit(_read(cgroup / "memory.max")),
+        "memory_high": _limit(_read(cgroup / "memory.high")),
+        "swap_max": _limit(_read(cgroup / "memory.swap.max")),
+        "tasks_max": _limit(_read(cgroup / "pids.max")),
+        "cpu_quota": quota,
+    }
+
+
+def _parse_events(text: str | None) -> dict[str, int]:
+    events: dict[str, int] = {}
+    for line in (text or "").splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].isdigit():
+            events[parts[0]] = int(parts[1])
+    return events
+
+
+def _parse_cpu_stat(text: str | None) -> dict[str, int]:
+    values: dict[str, int] = {}
+    for line in (text or "").splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].isdigit():
+            values[parts[0]] = int(parts[1])
+    return values
+
+
+def unit_pids(unit: str) -> list[int]:
+    """PIDs inside a slice unit, using the dash-nested cgroup path."""
+    if not unit.endswith(".slice"):
+        return []
+    parts = unit[: -len(".slice")].split("-")
+    if not parts or parts[0] != "openjail":
+        return []
+    path = state.cgroup_root()
+    current = ""
+    for index, part in enumerate(parts):
+        current = part if index == 0 else f"{current}-{part}"
+        path = path / f"{current}.slice"
+    if not path.is_dir():
+        return []
+    found: set[int] = set()
+    for procs in path.rglob("cgroup.procs"):
+        for line in (_read(procs) or "").splitlines():
+            line = line.strip()
+            if line.isdigit():
+                found.add(int(line))
+    return sorted(found)
+
+
+def list_slices() -> list[dict[str, str]]:
+    result = _run(
+        [
+            "systemctl",
+            "--user",
+            "list-units",
+            "openjail-*.slice",
+            "--all",
+            "--no-legend",
+            "--plain",
+        ],
+        check=False,
+    )
+    units: list[dict[str, str]] = []
+    for line in (result.stdout or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[0].endswith(".slice"):
+            units.append(
+                {"unit": parts[0], "load": parts[1], "active": parts[2], "sub": parts[3]}
+            )
+    return units
+
+
 def stats(project_id: str, env: str) -> dict[str, int | str | None]:
     cgroup = state.slice_cgroup(project_id, env)
-    cpu_stat = _read(cgroup / "cpu.stat") or ""
-    usage = None
-    for line in cpu_stat.splitlines():
-        if line.startswith("usage_usec "):
-            usage = int(line.split()[1])
+    cpu_stat = _parse_cpu_stat(_read(cgroup / "cpu.stat"))
+    usage = cpu_stat.get("usage_usec")
+    events = _parse_events(_read(cgroup / "memory.events"))
     return {
         "slice": state.slice_name(project_id, env),
         "cgroup": str(cgroup),
@@ -148,6 +241,10 @@ def stats(project_id: str, env: str) -> dict[str, int | str | None]:
         "pids_max": _read(cgroup / "pids.max"),
         "cpu_max": _read(cgroup / "cpu.max"),
         "cpu_usage_usec": usage,
+        "cpu_nr_throttled": cpu_stat.get("nr_throttled"),
+        "cpu_throttled_usec": cpu_stat.get("throttled_usec"),
+        "memory_oom": events.get("oom"),
+        "memory_oom_kill": events.get("oom_kill"),
     }
 
 

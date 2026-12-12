@@ -15,6 +15,7 @@ from pathlib import Path
 from .errors import ConfigError, NotFound
 
 ID_RE = re.compile(r"^[0-9a-f]{20}$")
+ENV_RE = re.compile(r"^[a-z0-9][a-z0-9_]{0,31}$")
 
 
 def data_dir() -> Path:
@@ -34,6 +35,8 @@ def instance_dir(project_id: str) -> Path:
 
 
 def env_dir(project_id: str, env: str) -> Path:
+    if not ENV_RE.match(env):
+        raise ConfigError(f"invalid environment name {env!r}")
     return instance_dir(project_id) / "envs" / env
 
 
@@ -128,14 +131,23 @@ def _make_removable(path: Path) -> None:
             _make_removable(Path(entry.path))
 
 
+def remove_tree(path: Path) -> None:
+    """Remove a tree that may contain overlayfs directories with mode 000."""
+    if path.is_symlink():
+        raise ConfigError(f"refusing to remove symlink {path}")
+    if path.exists():
+        _make_removable(path)
+        shutil.rmtree(path)
+
+
 def rm_env_dir(project_id: str, env: str) -> None:
-    target = env_dir(project_id, env).resolve()
-    root = (data_dir() / "instances" / project_id / "envs").resolve()
+    target = env_dir(project_id, env)
+    root = data_dir() / "instances" / project_id / "envs"
+    if target.is_symlink():
+        raise ConfigError(f"refusing to remove symlink {target}")
     if target.parent != root:
         raise ConfigError(f"refusing to remove unexpected path {target}")
-    if target.exists():
-        _make_removable(target)
-        shutil.rmtree(target)
+    remove_tree(target)
 
 
 def disk_usage(path: Path) -> int:

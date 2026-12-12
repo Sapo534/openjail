@@ -66,6 +66,7 @@ profile = "untrusted"
     cfg = resolve(root, "safe")
     assert cfg.git == "ro"
     assert cfg.usr == "ephemeral"
+    assert cfg.security_seccomp == "strict"
     assert cfg.resources.memory_max == 1 * GIB
 
 
@@ -228,3 +229,45 @@ def test_defaults_without_global_config(tmp_path):
     cfg = resolve_env(raw, DEFAULT_GLOBAL, "x", tmp_path / "cfg", root)
     assert cfg.profile == DEFAULT_GLOBAL.default_profile
     assert Path(root / cfg.workspace).resolve() == root.resolve()
+
+
+def test_seccomp_defaults_to_default(tmp_path):
+    root = write_project(tmp_path, 'version = 1\n[env.work]\nprofile = "minimal"\n')
+    assert resolve(root, "work").security_seccomp == "default"
+
+
+def test_seccomp_strict_override(tmp_path):
+    root = write_project(
+        tmp_path,
+        'version = 1\n[env.work]\nprofile = "minimal"\n[env.work.security]\nseccomp = "strict"\n',
+    )
+    assert resolve(root, "work").security_seccomp == "strict"
+
+
+def test_seccomp_off_requires_policy(tmp_path):
+    root = write_project(
+        tmp_path,
+        'version = 1\n[env.work]\nprofile = "minimal"\n[env.work.security]\nseccomp = "off"\n',
+    )
+    with pytest.raises(PolicyError, match="seccomp is disabled"):
+        resolve(root, "work")
+
+
+def test_seccomp_off_allowed_by_policy(tmp_path):
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    (conf / "config.toml").write_text("[policy]\nallow_seccomp_off = true\n")
+    root = write_project(
+        tmp_path,
+        'version = 1\n[env.work]\nprofile = "minimal"\n[env.work.security]\nseccomp = "off"\n',
+    )
+    assert resolve(root, "work", conf).security_seccomp == "off"
+
+
+def test_unknown_security_key_rejected(tmp_path):
+    root = write_project(
+        tmp_path,
+        'version = 1\n[env.work]\nprofile = "minimal"\n[env.work.security]\nfoo = "bar"\n',
+    )
+    with pytest.raises(ConfigError, match="unknown key"):
+        resolve(root, "work")

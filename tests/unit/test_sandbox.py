@@ -187,3 +187,13 @@ def test_reserved_vars_are_rejected(tmp_path):
             tmp_path,
             'version = 1\n[env.work]\nprofile = "minimal"\n[env.work.vars]\nHOME = "/x"\n',
         )
+
+
+def test_kernel_proc_files_are_masked(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    cfg = make_cfg(tmp_path, 'version = 1\n[env.work]\nprofile = "minimal"\n')
+    argv = build(cfg, tmp_path)
+    for path in ("/proc/kallsyms", "/proc/kcore"):
+        if Path(path).exists():
+            assert has_subsequence(argv, ["--ro-bind", str(sandbox.EMPTY_FILE), path])

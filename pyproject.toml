@@ -1,6 +1,6 @@
 [project]
 name = "openjail"
-version = "0.2.0"
+version = "0.3.0"
 description = "Zero-root, systemd-native isolated environments for AI agents"
 readme = "README.md"
 classifiers = [

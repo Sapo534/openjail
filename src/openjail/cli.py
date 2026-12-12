@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from . import commands
+from . import __version__, commands
 from .errors import OpenJailError, UsageError
 
 
@@ -19,6 +19,9 @@ def build_parser() -> argparse.ArgumentParser:
         description="Isolated, disposable Linux environments for AI agents.",
     )
     parser.add_argument("-C", "--project-dir", metavar="PATH", help="run as if started in PATH")
+    parser.add_argument(
+        "-V", "--version", action="version", version=f"openjail {__version__}"
+    )
     sub = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
 
     init = sub.add_parser("init", help="create .openjail/ in the current directory")

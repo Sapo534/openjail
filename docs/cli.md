@@ -1,7 +1,8 @@
 # CLI reference
 
-All commands accept `-C PATH` before the subcommand and discover `.openjail/` by
-walking up from the current directory, like Git.
+`openjail --version` prints the installed version. All commands accept `-C PATH`
+before the subcommand and discover `.openjail/` by walking up from the current
+directory, like Git.
 
 ## Exit codes
 

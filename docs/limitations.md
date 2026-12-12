@@ -54,6 +54,15 @@ If you mount `auth.json` and later enable network access, the agent can send it
 anywhere the network allows. Mount only what the agent needs, and remember that
 the sandbox does not inspect what is inside the files you give it.
 
+### Open networking
+
+With `network.mode = "open"` the jail gets a `slirp4netns` NAT with host
+loopback blocked. It can reach the LAN and the internet, and it runs as
+**uid 0 inside the user namespace with `CapEff=0`** (the host filesystem sees
+the real user). There is no allowlist and no TLS inspection. This is a
+deliberate escape hatch for package installation, gated by
+`allow_open_network`, not a weaker form of isolation.
+
 ### Disk
 
 There is no hard disk quota without root on ext4 (`prjquota` is usually off and
@@ -93,5 +102,6 @@ covert exfiltration when network access is enabled.
 - **M4a (done)**: host-side filtering proxy, allowlist, DNS pinning and the
   policy ceiling.
 - **M4b (done)**: in-jail bridge, per-session proxy and audit log.
-- **M4c**: `open` (slirp) mode as an explicit unsafe option.
+- **M4c (done)**: `open` mode (host network namespace) with a double policy
+  gate and an explicit unsafe marker.
 - **Later**: hard disk quota through a root helper or loop mount, time namespace.

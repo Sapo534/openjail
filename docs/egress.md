@@ -9,7 +9,7 @@ still `off`.
 | --- | --- | --- |
 | `off` | network namespace with only loopback, no DNS | default, untrusted code |
 | `proxy` | no route out; a loopback bridge to the filtering proxy | agent work against APIs and registries |
-| `open` | full NAT through `slirp4netns` (M4c) | package installs, explicitly unsafe |
+| `open` | NAT through `slirp4netns`; host loopback blocked, internet open | package installs, explicitly unsafe |
 
 `proxy` is only accepted when the global policy lists it in `network_modes`.
 
@@ -35,6 +35,28 @@ ports = [443]
 
 A host outside `egress_allow` is a policy violation (exit 4). Wildcards match
 subdomains only: `*.example.com` does not cover `example.com`.
+
+## Open mode (unsafe)
+
+`open` is a real NAT boundary built from `slirp4netns`, not a shared host
+network:
+
+- the CLI starts an outer `unshare -Un --map-root-user` user+network namespace;
+- `slirp4netns -c --disable-host-loopback` configures `tap0`, a default route
+  and DNS at `10.0.2.3`;
+- bubblewrap then runs with `--unshare-all --share-net`, `--uid 0 --gid 0
+  --cap-drop ALL`, so the session is **uid 0 inside the user namespace with
+  `CapEff=0`**; files on the host are still owned by the real user.
+
+Host loopback (`10.0.2.2`) is blocked; the internet and the LAN are reachable.
+That makes `open` suitable for `npm install`/`pip install` but not for
+untrusted code. `doctor` warns, and `create`/`inspect` print
+`UNSAFE: NAT via slirp4netns, uid 0 inside`.
+
+It requires both `network_modes = ["off", "open"]` and
+`allow_open_network = true` in the global policy, plus the `slirp4netns` and
+`unshare` binaries. `/etc/resolv.conf` is replaced with `nameserver 10.0.2.3`
+so DNS goes through slirp.
 
 ## What the proxy enforces
 
@@ -83,6 +105,8 @@ refused.
   can still receive anything the agent sends. That is the exfiltration channel
   and it must be documented, not hidden.
 - **No TLS content filtering**, path rules or bandwidth limits.
+- **Open mode has no allowlist.** It is full NAT: any reachable host can be
+  contacted. It is a deliberate escape hatch, not a weaker proxy.
 
 ## Bypass analysis
 

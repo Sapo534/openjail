@@ -188,6 +188,16 @@ Safety rules:
 
 `--yes` is required without a TTY; `--dry-run` only prints the plan.
 
+## egress
+
+```bash
+openjail egress <env> [-n N] [--follow]
+```
+
+Prints the last N lines of the proxy decision log (`allow`/`deny` with host,
+port and reason). Only available in `proxy` mode. `--follow` keeps printing new
+lines.
+
 ## config
 
 ```bash

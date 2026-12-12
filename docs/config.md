@@ -83,6 +83,7 @@ egress_allow         = []
 allow_writable_usr   = true
 allow_persistent_usr = true
 allow_seccomp_off    = false
+allow_open_network   = false
 max_memory           = "16G"
 max_high             = "16G"
 max_tasks            = 2048
@@ -142,8 +143,13 @@ it in `network_modes`, and every host in `allow` must be covered by
 `policy.egress_allow` - a repository can narrow the list but never add a
 destination on its own. Wildcards (`*.example.com`) match subdomains only.
 The proxy resolves names on the host, pins the address, rejects private
-addresses by default and logs every decision. See
-[egress.md](egress.md).
+addresses by default and logs every decision. See [egress.md](egress.md).
+
+`open` uses `slirp4netns` NAT (host loopback blocked, internet open) and
+additionally requires `allow_open_network = true` in the global policy and the
+`slirp4netns`/`unshare` binaries. The session runs as uid 0 inside the user
+namespace with `CapEff=0`. `allow`, `ports` and `allow_private` are only valid
+with `mode = "proxy"`.
 
 The bridge and the filtering proxy start with the session and exit with it;
 `inspect` shows the audit log path.

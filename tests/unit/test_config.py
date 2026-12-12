@@ -169,11 +169,132 @@ version = 1
 [env.work]
 profile = "minimal"
 [env.work.network]
-mode = "slirp"
+mode = "proxy"
+allow = ["api.example.com"]
 """,
     )
     with pytest.raises(PolicyError, match="network mode"):
         resolve(root, "work", conf)
+
+
+def proxy_policy(tmp_path, allow: str) -> Path:
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    (conf / "config.toml").write_text(
+        '[policy]\nnetwork_modes = ["off", "proxy"]\negress_allow = [' + allow + "]\n"
+    )
+    return conf
+
+
+def test_proxy_allow_subset_and_fields(tmp_path):
+    conf = proxy_policy(tmp_path, '"api.example.com", "*.npmjs.org"')
+    root = write_project(
+        tmp_path,
+        """
+version = 1
+[env.work]
+profile = "minimal"
+[env.work.network]
+mode = "proxy"
+allow = ["api.example.com", "registry.npmjs.org"]
+ports = [443]
+allow_private = true
+""",
+    )
+    cfg = resolve(root, "work", conf)
+    assert cfg.network_allow == ("api.example.com", "registry.npmjs.org")
+    assert cfg.network_ports == (443,)
+    assert cfg.network_allow_private is True
+
+
+def test_proxy_allow_outside_policy(tmp_path):
+    conf = proxy_policy(tmp_path, '"api.example.com"')
+    root = write_project(
+        tmp_path,
+        """
+version = 1
+[env.work]
+profile = "minimal"
+[env.work.network]
+mode = "proxy"
+allow = ["evil.example"]
+""",
+    )
+    with pytest.raises(PolicyError, match="not covered"):
+        resolve(root, "work", conf)
+
+
+def test_wildcard_policy_covers_subdomain_but_not_apex(tmp_path):
+    conf = proxy_policy(tmp_path, '"*.example.com"')
+    root = write_project(
+        tmp_path,
+        """
+version = 1
+[env.work]
+profile = "minimal"
+[env.work.network]
+mode = "proxy"
+allow = ["api.example.com"]
+""",
+    )
+    assert resolve(root, "work", conf).network_allow == ("api.example.com",)
+
+    apex = write_project(
+        tmp_path / "apex",
+        """
+version = 1
+[env.work]
+profile = "minimal"
+[env.work.network]
+mode = "proxy"
+allow = ["example.com"]
+""",
+    )
+    with pytest.raises(PolicyError, match="not covered"):
+        resolve(apex, "work", conf)
+
+
+def test_network_rejects_ip_literal_and_bad_port(tmp_path):
+    root = write_project(
+        tmp_path,
+        """
+version = 1
+[env.work]
+profile = "minimal"
+[env.work.network]
+allow = ["1.2.3.4"]
+""",
+    )
+    with pytest.raises(ConfigError, match="IP literals"):
+        resolve(root, "work")
+
+    bad_port = write_project(
+        tmp_path / "port",
+        """
+version = 1
+[env.work]
+profile = "minimal"
+[env.work.network]
+ports = [70000]
+""",
+    )
+    with pytest.raises(ConfigError, match="invalid port"):
+        resolve(bad_port, "work")
+
+
+def test_network_unknown_key_rejected(tmp_path):
+    root = write_project(
+        tmp_path,
+        """
+version = 1
+[env.work]
+profile = "minimal"
+[env.work.network]
+nope = true
+""",
+    )
+    with pytest.raises(ConfigError, match="unknown key"):
+        resolve(root, "work")
 
 
 def test_secret_requires_policy_allowlist(tmp_path):

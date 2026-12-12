@@ -408,6 +408,17 @@ class Proxy:
         return server
 
 
+async def _watch_parent(pid: int) -> None:
+    while True:
+        await asyncio.sleep(2)
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            os._exit(0)
+        except PermissionError:
+            continue
+
+
 def _build_allowlist(args) -> Allowlist:
     ports = args.port or list(DEFAULT_PORTS)
     return Allowlist.from_patterns(args.allow, ports, args.allow_private)
@@ -422,6 +433,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--allow", action="append", default=[])
     parser.add_argument("--port", action="append", type=int, default=[])
     parser.add_argument("--allow-private", action="store_true")
+    parser.add_argument("--parent-pid", type=int)
     args = parser.parse_args(argv)
 
     try:
@@ -436,6 +448,8 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     async def run() -> None:
+        if args.parent_pid:
+            asyncio.create_task(_watch_parent(args.parent_pid))
         servers = []
         if args.socket:
             servers.append(await proxy.start_unix(Path(args.socket)))

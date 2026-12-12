@@ -145,9 +145,8 @@ The proxy resolves names on the host, pins the address, rejects private
 addresses by default and logs every decision. See
 [egress.md](egress.md).
 
-Session wiring (the in-jail bridge) lands in M4b; until then `enter`/`run` on
-a `proxy` environment fail with a clear error instead of silently falling
-back to `off`.
+The bridge and the filtering proxy start with the session and exit with it;
+`inspect` shows the audit log path.
 
 ## Git modes
 

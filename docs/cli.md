@@ -95,9 +95,10 @@ Compact one-line-per-environment view: `declared`, `created`, `running (N)`.
 openjail inspect <env> [--json]
 ```
 
-Shows the resolved config including the seccomp level, cgroup limits, live
-usage (`memory.current`, `memory.peak`, `pids.current`, `cpu.max`), sessions
-with PIDs, mount points of a live session, and disk usage. It also prints a `pressure` line with the `oom`,
+Shows the resolved config including the seccomp level and the network
+allowlist, cgroup limits, live usage (`memory.current`, `memory.peak`,
+`pids.current`, `cpu.max`), sessions with PIDs, mount points of a live
+session, disk usage and the egress audit log path in `proxy` mode. It also prints a `pressure` line with the `oom`,
 `oom_kill` and `throttled` counters from the cgroup.
 
 ## destroy

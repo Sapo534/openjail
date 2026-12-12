@@ -6,8 +6,9 @@ Isolated, disposable Linux environments for AI agents, built on `bubblewrap`,
 > Not affiliated with the dormant `waneck/openjail` project (2016), which is an
 > unrelated sandbox with the same name.
 
-**Status: M4 in progress.** M3 is released as v0.3.0; the M4 host-side egress
-proxy is merged, session wiring lands next. Declarative project config, zero-root sandbox, aggregate cgroup
+**Status: M4 in progress.** M3 is released as v0.3.0; proxy egress is wired
+end-to-end, the explicit `open` mode lands next. Declarative project config,
+zero-root sandbox, aggregate cgroup
 limits, lifecycle commands, drift detection, a seccomp denylist and `/proc`
 masking. Egress control is planned for M4 - read
 [docs/limitations.md](docs/limitations.md) before trusting it with hostile code.
@@ -85,7 +86,8 @@ Inside a session:
 - `/usr` read-only, or a private overlay (`ephemeral` / `persistent`)
 - `/run` empty tmpfs, `/tmp` sized tmpfs, minimal `/dev`, fresh `/proc`
 - no `/sys`, no host home, no Docker socket, no D-Bus, no SSH agent
-- network namespace with no route out
+- network namespace with no route out; `proxy` mode adds a loopback bridge to
+  a filtering host proxy with an allowlist, DNS pinning and an audit log
 - seccomp denylist (`ptrace`, `bpf`, `keyctl`, `io_uring`, mount API, ...)
   and kernel-internal `/proc` files masked
 - cgroup limits on the slice, shared by all sessions of the environment

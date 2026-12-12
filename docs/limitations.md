@@ -92,5 +92,6 @@ covert exfiltration when network access is enabled.
 - **Later**: seccomp allowlist and Landlock as a second layer.
 - **M4a (done)**: host-side filtering proxy, allowlist, DNS pinning and the
   policy ceiling.
-- **M4b**: in-jail bridge and session wiring.
+- **M4b (done)**: in-jail bridge, per-session proxy and audit log.
+- **M4c**: `open` (slirp) mode as an explicit unsafe option.
 - **Later**: hard disk quota through a root helper or loop mount, time namespace.

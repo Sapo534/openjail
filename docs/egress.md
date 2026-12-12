@@ -51,19 +51,27 @@ subdomains only: `*.example.com` does not cover `example.com`.
   content is logged.
 - Connection count, header size and handshake time are bounded.
 
-## Architecture (M4a → M4b)
+## Architecture
 
 ```
 jail netns (no route)
-  └ 127.0.0.1:3128  in-jail bridge            (M4b)
-        └ unix socket in the instance dir     (M4b)
-              └ host proxy                    (M4a, this module)
+  └ 127.0.0.1:3128  in-jail bridge
+        └ unix socket (short private runtime path)
+              └ host proxy (one per session)
                     └ allowlist + DNS pinning + log
 ```
 
-M4a ships the host proxy and the config/policy layer. Until M4b wires the
-bridge, `enter` and `run` on a `proxy` environment stop with a clear error
-instead of silently behaving like `off`.
+The bridge is a standalone Python script mounted read-only into the jail. It
+starts the loopback listener, then runs the session command and exits with
+its status. The host proxy is started by the CLI before the sandbox and
+terminated with it; it also watches the CLI pid so a hard kill cannot leave
+it behind. `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` (and the lowercase forms)
+point at the bridge, and `NO_PROXY` only covers localhost.
+
+The socket lives under `$XDG_RUNTIME_DIR/openjail-<uid>/` (or
+`/tmp/openjail-<uid>/`) because unix socket paths are limited to about 108
+bytes; the runtime directory is created with mode `0700` and symlinks are
+refused.
 
 ## What it does not do
 

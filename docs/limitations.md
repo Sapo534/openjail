@@ -1,0 +1,86 @@
+# Limitations
+
+OpenJail protects the host from an agent. It does not protect the workspace from
+the agent, and it cannot protect you from code you later run outside the jail.
+Read this before running anything you do not trust.
+
+## Tested isolation (M0/M1)
+
+Verified on the development host and covered by `tests/integration`:
+
+- no host home, no `~/.ssh`, no `~/.aws`, no user D-Bus, no Docker socket,
+  no SSH agent, no Wayland/X11 (empty `/run`, cleared environment)
+- no network namespace route out; DNS does not resolve
+- `CapEff=0`, `NoNewPrivs=1`; `mount`, `chown` and `/proc/sys` writes are denied
+- host PIDs are not addressable: `kill -0 <host pid>` returns `ESRCH`
+- nested user namespaces are refused (`--disable-userns`)
+- `/usr` is read-only unless an overlay is requested; the host `/usr` is untouched
+- `/tmp` is a sized tmpfs; tmpfs usage is charged to the memory cgroup
+- memory, CPU and task limits apply to the slice and aggregate across sessions
+- stopping the slice terminates every session
+
+## Not protected
+
+### The kernel is shared
+
+OpenJail uses namespaces, not a VM. A kernel vulnerability is an escape. There is
+no seccomp filter yet (`Seccomp=0`); M3 will add one, which removes a large part
+of the syscall surface but still does not make the kernel trustworthy.
+
+For genuinely hostile code use a VM (Firecracker, QEMU, gVisor). OpenJail is a
+convenience layer for agents, not a replacement for that boundary.
+
+### The workspace is shared and writable
+
+An agent can write `.git/hooks/*`, `package.json` scripts, `Makefile` targets,
+`.envrc`, CI configs. When **you** later run `git checkout`, `npm install` or
+`cd` on the host, that code runs with your privileges. This needs no exploit.
+
+Mitigations: `git = "ro"` (or `unmounted`), `workspace_mode = "ro"`, review
+changes before building outside the jail, and prefer building inside the jail.
+
+### Secrets you hand over
+
+If you mount `auth.json` and later enable network access, the agent can send it
+anywhere the network allows. Mount only what the agent needs, and remember that
+the sandbox does not inspect what is inside the files you give it.
+
+### Disk
+
+There is no hard disk quota without root on ext4 (`prjquota` is usually off and
+loop-mounting needs CAP_SYS_ADMIN). `storage.soft_max` is bookkeeping: `status`
+and `inspect` report usage but do not stop a runaway `usr-rw` overlay.
+
+### Host-wide resources cgroups do not cover
+
+- `fs.inotify.max_user_instances` is per user (1024 on the dev host); a jail can
+  exhaust it for the whole session.
+- AIO, keyrings, file locks and epoll have no per-cgroup limits.
+- The `io` controller is not delegated to the user manager, so disk I/O cannot be
+  throttled without root.
+
+### Tools that size themselves by the host
+
+JVM and Node read the host's RAM and may allocate far beyond `memory.max`,
+resulting in an OOM kill that looks like a crash. Set explicit limits
+(`--max-old-space-size`, `--max-semi-space-size`) in `[env.<name>.vars]`.
+Because `/sys` is not mounted, container-aware runtimes cannot see the cgroup.
+
+### Git history
+
+The agent can read everything committed to the workspace, including secrets that
+were committed in the past and never removed from history.
+
+### Time and side channels
+
+No time namespace (planned post-MVP), so timestamps match the host. Side channels
+are not addressed; they are not a practical concern for LLM agents but matter for
+covert exfiltration when network access is enabled.
+
+## Roadmap
+
+- **M3**: seccomp allowlist (`bpf`, `perf_event_open`, `keyctl`, `io_uring`,
+  `userfaultfd`, `ptrace`, `unshare`/`setns`), `/proc` masking, Landlock as a
+  second layer.
+- **M4**: network namespace plus a userspace egress proxy with a host allowlist.
+- **Later**: hard disk quota through a root helper or loop mount, time namespace.

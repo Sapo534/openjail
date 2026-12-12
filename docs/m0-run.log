@@ -1,0 +1,57 @@
+
+== preflight ==
+      bwrap:  bubblewrap 0.13.1
+      systemd: systemd 262 (262.2-1-arch)
+      host uid: 1000
+PASS  slice openjail-spike.slice started
+
+== 1. baseline sandbox ==
+PASS  runs as host uid, not root
+PASS  jail home is empty
+PASS  host home is not mounted
+PASS  SSH_AUTH_SOCK is cleared
+PASS  /run is an empty tmpfs
+PASS  /usr is read-only
+
+== 2. network is off ==
+PASS  no egress from the sandbox
+
+== 3. nested user namespaces are denied ==
+PASS  unshare -U denied (--disable-userns)
+
+== 4. ephemeral writable /usr ==
+PASS  wrote to /usr inside the sandbox
+PASS  host /usr stayed clean
+
+== 5. persistent writable /usr ==
+PASS  persistent overlay write
+PASS  write survived into a second session
+PASS  host /usr stayed clean
+
+== 6. /tmp size limit ==
+PASS  writing past the tmpfs size failed
+
+== 7. memory limit ==
+PASS  512M allocation under MemoryMax=192M was killed (exit 137)
+      slice MemoryCurrent after kill: 983040 bytes
+PASS  cgroup memory released after the kill
+
+== 8. pid limit ==
+PASS  fork stopped by TasksMax=32 (fork-failed-after=29)
+
+== 9. cpu quota ==
+      slice cpu.max: 50000 100000; cpu used in 4s wall: 2047401us
+PASS  4s of spinning used 2047ms of CPU at CPUQuota=50%
+
+== 10. limits aggregate across sessions ==
+      aggregate slice memory.max: 230686720 bytes
+      peak with two 150M sessions under MemoryMax=220M: 230686720 bytes; session A exit 143
+PASS  the two sessions together never exceeded the slice limit
+
+== 11. stopping the slice kills sessions ==
+PASS  session started
+PASS  slice stop terminated the session
+
+== summary ==
+passed: 22
+failed: 0

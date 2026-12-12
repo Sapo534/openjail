@@ -122,6 +122,12 @@ open("facts.json", "w").write(json.dumps(facts))
     assert payload["network"] == "proxy"
     assert payload["network_allow"] == ["localhost"]
 
+    capsys.readouterr()
+    assert main(["-C", str(project), "egress", "work", "-n", "5"]) == 0
+    output = capsys.readouterr().out
+    assert "decision=allow" in output
+    assert "decision=deny" in output
+
     log = state.env_dir(state.read_project_id(project), "work") / "net" / "egress.log"
     text = log.read_text()
     assert "decision=allow" in text

@@ -392,3 +392,43 @@ def test_unknown_security_key_rejected(tmp_path):
     )
     with pytest.raises(ConfigError, match="unknown key"):
         resolve(root, "work")
+
+
+def open_policy(tmp_path, allowed: bool) -> Path:
+    conf = tmp_path / "openconf"
+    conf.mkdir()
+    flag = "true" if allowed else "false"
+    (conf / "config.toml").write_text(
+        '[policy]\nnetwork_modes = ["off", "open"]\n'
+        f"allow_open_network = {flag}\n"
+    )
+    return conf
+
+
+def test_open_mode_requires_policy_flag(tmp_path):
+    conf = open_policy(tmp_path, False)
+    root = write_project(
+        tmp_path / "project",
+        'version = 1\n[env.work]\nprofile = "minimal"\n[env.work.network]\nmode = "open"\n',
+    )
+    with pytest.raises(PolicyError, match="open networking"):
+        resolve(root, "work", conf)
+
+
+def test_open_mode_allowed_by_policy(tmp_path):
+    conf = open_policy(tmp_path, True)
+    root = write_project(
+        tmp_path / "project",
+        'version = 1\n[env.work]\nprofile = "minimal"\n[env.work.network]\nmode = "open"\n',
+    )
+    assert resolve(root, "work", conf).network_mode == "open"
+
+
+def test_proxy_fields_rejected_outside_proxy_mode(tmp_path):
+    root = write_project(
+        tmp_path,
+        'version = 1\n[env.work]\nprofile = "minimal"\n'
+        '[env.work.network]\nmode = "off"\nallow = ["api.example.com"]\n',
+    )
+    with pytest.raises(ConfigError, match="only valid with mode=proxy"):
+        resolve(root, "work")

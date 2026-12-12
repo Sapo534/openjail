@@ -7,7 +7,7 @@ import pytest
 from helpers import write_project
 
 from openjail import sandbox
-from openjail.config import DEFAULT_GLOBAL, resolve_env
+from openjail.config import DEFAULT_GLOBAL, GIB, GlobalConfig, Policy, resolve_env
 from openjail.project import load_project
 
 
@@ -197,3 +197,50 @@ def test_kernel_proc_files_are_masked(tmp_path, monkeypatch):
     for path in ("/proc/kallsyms", "/proc/kcore"):
         if Path(path).exists():
             assert has_subsequence(argv, ["--ro-bind", str(sandbox.EMPTY_FILE), path])
+
+
+def open_cfg(tmp_path):
+    write_project(
+        tmp_path,
+        'version = 1\n[env.work]\nprofile = "minimal"\n[env.work.network]\nmode = "open"\n',
+    )
+    raw = load_project(tmp_path)
+    policy = Policy(
+        network_modes=("off", "open"),
+        allow_writable_usr=True,
+        allow_persistent_usr=True,
+        max_memory=16 * GIB,
+        max_high=16 * GIB,
+        max_tasks=2048,
+        max_cpu_quota=800,
+        max_tmp_size=2 * GIB,
+        secrets_paths=(),
+        allow_seccomp_off=False,
+        egress_allow=(),
+        allow_open_network=True,
+    )
+    global_cfg = GlobalConfig(default_profile="minimal", policy=policy)
+    return resolve_env(raw, global_cfg, "work", tmp_path / "cfg", tmp_path)
+
+
+def test_open_mode_shares_the_host_network(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    cfg = open_cfg(tmp_path)
+    argv = build(cfg, tmp_path)
+    assert has_subsequence(argv, ["--unshare-all", "--share-net"])
+    assert has_subsequence(argv, ["--unshare-user", "--uid", "0", "--gid", "0"])
+    assert has_subsequence(argv, ["--cap-drop", "ALL"])
+    assert "HTTP_PROXY" not in argv
+    assert "/run/openjail/egress.sock" not in argv
+    resolv = str(tmp_path / ".instance" / "net" / "resolv.conf")
+    assert has_subsequence(argv, ["--ro-bind", resolv, "/etc/resolv.conf"])
+
+
+def test_off_mode_does_not_share_the_network(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    cfg = make_cfg(tmp_path, 'version = 1\n[env.work]\nprofile = "minimal"\n')
+    argv = build(cfg, tmp_path)
+    assert "--share-net" not in argv
+    assert not has_subsequence(argv, ["--ro-bind", "/etc/resolv.conf", "/etc/resolv.conf"])
